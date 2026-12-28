@@ -81,16 +81,26 @@ export interface StructuredQuestion {
 
 export type TutorStyle = "balanced" | "socratic" | "concise" | "deep";
 
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high";
+
 export interface AgentConfig {
 	style: TutorStyle;
 	customPrompt: string;
 	maxContextTurns: number;
 	autoExtractNodes: boolean;
 	strongModel?: string;
+	strongThinking?: ThinkingLevel;
 	cheapModel?: string;
+	cheapThinking?: ThinkingLevel;
 	visionModel?: string;
+	visionThinking?: ThinkingLevel;
+	concurrentWorkers?: number;
 	graphTools?: boolean;
 	sessionTools?: boolean;
+	toolResearch?: boolean;
+	toolDemo?: boolean;
+	toolVisual?: boolean;
+	toolPdf?: boolean;
 	graphShowLabels?: boolean;
 }
 

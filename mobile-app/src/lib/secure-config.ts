@@ -10,10 +10,18 @@ export const DEFAULT_AGENT_CONFIG = {
 	maxContextTurns: 16,
 	autoExtractNodes: true,
 	strongModel: "",
+	strongThinking: "medium" as const,
 	cheapModel: "",
+	cheapThinking: "low" as const,
 	visionModel: "",
+	visionThinking: "low" as const,
+	concurrentWorkers: 8,
 	graphTools: true,
 	sessionTools: true,
+	toolResearch: true,
+	toolDemo: true,
+	toolVisual: true,
+	toolPdf: true,
 	graphShowLabels: true,
 };
 

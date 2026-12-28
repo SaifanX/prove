@@ -34,7 +34,9 @@ import { listProviderModels, testProviderConnection } from "../ai/providers";
 import { useKeyboardHeight } from "../lib/useKeyboardHeight";
 import { BUILTIN_THEMES, useTheme } from "../theme/themes";
 import { useDialog } from "../components/DialogProvider";
-import type { AgentConfig, ProviderConfig, ProviderId, TutorStyle } from "../types";
+import type { AgentConfig, ProviderConfig, ProviderId, ThinkingLevel, TutorStyle } from "../types";
+
+const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high"];
 
 type SectionId = "menu" | "providers" | "agent" | "appearance" | "graph" | "general";
 
@@ -474,75 +476,109 @@ export function SettingsScreen({
 					<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
 						<Text style={[styles.groupLabel, { color: theme.textMuted }]}>MODELS</Text>
 
-						<Text style={[styles.fieldTitle, { color: theme.text }]}>Strong</Text>
-						<Text style={[styles.hint, { color: theme.textMuted }]}>Main model for your sessions (blank = provider default)</Text>
-						<TextInput
-							value={currentAgent.strongModel ?? ""}
-							onChangeText={(v) => updateAgent({ strongModel: v })}
-							placeholder={currentModelValue || "Provider default"}
-							placeholderTextColor={theme.textMuted}
-							autoCapitalize="none"
-							autoCorrect={false}
-							style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text }]}
-						/>
+						{([
+							{ label: "Strong", hint: "The main model for your sessions", modelKey: "strongModel" as const, thinkKey: "strongThinking" as const },
+							{ label: "Cheap", hint: "The assistants that research, build demos, and grade your work", modelKey: "cheapModel" as const, thinkKey: "cheapThinking" as const },
+							{ label: "Vision", hint: "The assistants that draw and read PDFs", modelKey: "visionModel" as const, thinkKey: "visionThinking" as const },
+						]).map((slot) => (
+							<View key={slot.modelKey} style={{ gap: 6, paddingBottom: 8, borderBottomWidth: 1, borderBottomColor: theme.hairline }}>
+								<Text style={[styles.fieldTitle, { color: theme.text }]}>{slot.label}</Text>
+								<Text style={[styles.hint, { color: theme.textMuted }]}>{slot.hint}</Text>
+								<TextInput
+									value={currentAgent[slot.modelKey] ?? ""}
+									onChangeText={(v) => updateAgent({ [slot.modelKey]: v })}
+									placeholder={currentModelValue || "Provider default"}
+									placeholderTextColor={theme.textMuted}
+									autoCapitalize="none"
+									autoCorrect={false}
+									style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text }]}
+								/>
+								<View style={styles.chipRow}>
+									{THINKING_LEVELS.map((lvl) => {
+										const active = (currentAgent[slot.thinkKey] ?? "medium") === lvl;
+										return (
+											<Pressable
+												key={lvl}
+												onPress={() => updateAgent({ [slot.thinkKey]: lvl })}
+												style={[
+													styles.presetChip,
+													{
+														borderColor: active ? theme.text : theme.hairline,
+														backgroundColor: active ? theme.surfaceAlt : theme.background,
+													},
+												]}
+											>
+												<Text style={{ fontSize: 10, fontWeight: "600", color: active ? theme.text : theme.textMuted }}>
+													{lvl}
+												</Text>
+											</Pressable>
+										);
+									})}
+								</View>
+							</View>
+						))}
 
-						<Text style={[styles.fieldTitle, { color: theme.text }]}>Cheap</Text>
-						<Text style={[styles.hint, { color: theme.textMuted }]}>Fast model for background extraction & summaries</Text>
-						<TextInput
-							value={currentAgent.cheapModel ?? ""}
-							onChangeText={(v) => updateAgent({ cheapModel: v })}
-							placeholder="e.g. gemini-2.5-flash"
-							placeholderTextColor={theme.textMuted}
-							autoCapitalize="none"
-							autoCorrect={false}
-							style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text }]}
-						/>
+						<View style={styles.rowBetween}>
+							<View style={{ flex: 1 }}>
+								<Text style={[styles.fieldTitle, { color: theme.text }]}>Model catalog</Text>
+								<Text style={[styles.hint, { color: theme.textMuted }]}>Check provider for available models</Text>
+							</View>
+							<Pressable
+								onPress={() => void runFetchModels()}
+								disabled={fetchingModels}
+								style={[styles.secondaryBtn, { borderColor: theme.border, backgroundColor: theme.background, paddingHorizontal: 12 }]}
+							>
+								{fetchingModels ? <ActivityIndicator color={theme.text} size="small" /> : <RefreshCw color={theme.text} size={14} />}
+							</Pressable>
+						</View>
 
-						<Text style={[styles.fieldTitle, { color: theme.text }]}>Vision</Text>
-						<Text style={[styles.hint, { color: theme.textMuted }]}>Model used when you attach photos or screenshots</Text>
-						<TextInput
-							value={currentAgent.visionModel ?? ""}
-							onChangeText={(v) => updateAgent({ visionModel: v })}
-							placeholder="Provider default"
-							placeholderTextColor={theme.textMuted}
-							autoCapitalize="none"
-							autoCorrect={false}
-							style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text }]}
-						/>
+						<View style={styles.rowBetween}>
+							<View style={{ flex: 1 }}>
+								<Text style={[styles.fieldTitle, { color: theme.text }]}>Concurrent worker requests</Text>
+								<Text style={[styles.hint, { color: theme.textMuted }]}>Max simultaneous background requests</Text>
+							</View>
+							<TextInput
+								value={String(currentAgent.concurrentWorkers ?? 8)}
+								onChangeText={(v) => {
+									const n = parseInt(v.replace(/[^0-9]/g, ""), 10);
+									updateAgent({ concurrentWorkers: Number.isFinite(n) && n > 0 ? Math.min(32, n) : 8 });
+								}}
+								keyboardType="number-pad"
+								style={[styles.input, { width: 58, textAlign: "center", backgroundColor: theme.background, borderColor: theme.border, color: theme.text }]}
+							/>
+						</View>
 					</View>
 
 					<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
 						<Text style={[styles.groupLabel, { color: theme.textMuted }]}>TOOLS</Text>
 
-						<Pressable
-							onPress={() => updateAgent({ graphTools: currentAgent.graphTools === false })}
-							style={[styles.toggleRow, { borderColor: theme.hairline, backgroundColor: theme.background }]}
-						>
-							<View style={{ flex: 1 }}>
-								<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>Graph tools</Text>
-								<Text style={{ color: theme.textMuted, fontSize: 11 }}>Connects replies to your knowledge map</Text>
-							</View>
-							<View style={[styles.pill, { borderColor: currentAgent.graphTools !== false ? theme.success : theme.hairline }]}>
-								<Text style={{ fontSize: 10, fontWeight: "700", color: currentAgent.graphTools !== false ? theme.success : theme.textMuted }}>
-									{currentAgent.graphTools !== false ? "ON" : "OFF"}
-								</Text>
-							</View>
-						</Pressable>
-
-						<Pressable
-							onPress={() => updateAgent({ sessionTools: currentAgent.sessionTools === false })}
-							style={[styles.toggleRow, { borderColor: theme.hairline, backgroundColor: theme.background }]}
-						>
-							<View style={{ flex: 1 }}>
-								<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>Session tools</Text>
-								<Text style={{ color: theme.textMuted, fontSize: 11 }}>References saved learning progress across turns</Text>
-							</View>
-							<View style={[styles.pill, { borderColor: currentAgent.sessionTools !== false ? theme.success : theme.hairline }]}>
-								<Text style={{ fontSize: 10, fontWeight: "700", color: currentAgent.sessionTools !== false ? theme.success : theme.textMuted }}>
-									{currentAgent.sessionTools !== false ? "ON" : "OFF"}
-								</Text>
-							</View>
-						</Pressable>
+						{([
+							{ key: "graphTools" as const, title: "Graph tools", sub: "Lets the tutor consult your knowledge map between sessions" },
+							{ key: "sessionTools" as const, title: "Session tools", sub: "Lets the main agent search and query saved learning sessions" },
+							{ key: "toolResearch" as const, title: "Research", sub: "Background web research worker" },
+							{ key: "toolDemo" as const, title: "Demo", sub: "Interactive demo builder" },
+							{ key: "toolVisual" as const, title: "Visual", sub: "Diagram & visual generator" },
+							{ key: "toolPdf" as const, title: "PDF", sub: "PDF reading and extraction" },
+						]).map((t) => {
+							const on = currentAgent[t.key] !== false;
+							return (
+								<Pressable
+									key={t.key}
+									onPress={() => updateAgent({ [t.key]: !on })}
+									style={[styles.toggleRow, { borderColor: theme.hairline, backgroundColor: theme.background }]}
+								>
+									<View style={{ flex: 1 }}>
+										<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>{t.title}</Text>
+										<Text style={{ color: theme.textMuted, fontSize: 11 }}>{t.sub}</Text>
+									</View>
+									<View style={[styles.pill, { borderColor: on ? theme.success : theme.hairline }]}>
+										<Text style={{ fontSize: 10, fontWeight: "700", color: on ? theme.success : theme.textMuted }}>
+											{on ? "ON" : "OFF"}
+										</Text>
+									</View>
+								</Pressable>
+							);
+						})}
 					</View>
 
 					<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
