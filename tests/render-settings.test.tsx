@@ -60,19 +60,20 @@ describe("SettingsDialog (the designed surface, SSR)", () => {
 			["appearance", "Appearance", "palette"],
 			["graph", "Graph", "waypoints"],
 			["keyboard", "Keyboard", "keyboard"],
+			["companion", "Mobile", "smartphone"],
 			["general", "General", "settings"],
 			["core-plugins", "Core plugins", "plug"],
 			["plugins", "Community plugins", "puzzle"],
 		];
-		assert.ok(document.querySelector('[data-testid="settings-nav"]')!.classList.contains("w-48"), "approved 192px sidebar leaves room for the icon and Community plugins label");
-		assert.ok(document.querySelector('[data-testid="settings-dialog"]')!.classList.contains("w-[920px]"), "overall dialog width is unchanged");
+		assert.ok(document.querySelector('[data-testid="settings-nav"]')!.classList.contains("md:w-48"), "approved 192px sidebar leaves room for the icon and Community plugins label");
+		assert.ok(document.querySelector('[data-testid="settings-dialog"]')!.classList.contains("md:w-[920px]"), "overall dialog width is unchanged");
 		const buttons = [...document.querySelectorAll('[data-testid="settings-nav"] button')];
 		assert.deepEqual(buttons.map(button => button.textContent), expected.map(([, label]) => label));
 		for (const [id, label, iconName] of expected) {
 			const button = document.querySelector(`[data-testid="settings-nav-${id}"]`)!;
 			assert.equal(button.textContent, label);
 			assert.equal(button.getAttribute("aria-current"), String(id === "keys"));
-			const icons = button.querySelectorAll("svg");
+			const icons = [...button.querySelectorAll("svg")].filter(svg => !svg.classList.contains("md:hidden"));
 			assert.equal(icons.length, 1);
 			const icon = icons[0]!;
 			assert.ok(icon.classList.contains(`lucide-${iconName}`), `${id}: agreed icon`);

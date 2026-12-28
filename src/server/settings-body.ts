@@ -20,6 +20,7 @@ import type {
 	AppearanceSettings,
 	BackgroundModelRole,
 	CompactionSettings,
+	CompanionSettings,
 	CustomModelOverride,
 	DisclosureKind,
 	GeneralSettings,
@@ -97,6 +98,35 @@ export function parseGeneralSettingsBody(body: unknown): SettingsBodyResult<Gene
 			return { ok: false, error: "autoUpdate must be a boolean" };
 		}
 		settings.autoUpdate = raw.autoUpdate;
+	}
+	return { ok: true, settings };
+}
+
+/** companion: { enabled?: boolean, port?: number, publicUrl?: string } */
+export function parseCompanionSettingsBody(body: unknown): SettingsBodyResult<CompanionSettings> {
+	const raw = asRecord(body);
+	if (!raw) return { ok: false, error: "Invalid JSON body" };
+	const settings: CompanionSettings = {};
+	if (raw.enabled !== undefined) {
+		if (typeof raw.enabled !== "boolean") return { ok: false, error: "enabled must be a boolean" };
+		settings.enabled = raw.enabled;
+	}
+	if (raw.port !== undefined) {
+		if (typeof raw.port !== "number" || !Number.isInteger(raw.port) || raw.port < 1024 || raw.port > 65535) {
+			return { ok: false, error: "port must be an integer between 1024 and 65535" };
+		}
+		settings.port = raw.port;
+	}
+	if (raw.publicUrl !== undefined) {
+		if (typeof raw.publicUrl !== "string") return { ok: false, error: "publicUrl must be a string" };
+		const trimmed = raw.publicUrl.trim();
+		if (trimmed === "") {
+			settings.publicUrl = "";
+		} else {
+			const normalized = normalizeBaseUrl(trimmed);
+			if (!normalized) return { ok: false, error: "publicUrl must be a valid http(s) URL" };
+			settings.publicUrl = normalized;
+		}
 	}
 	return { ok: true, settings };
 }
@@ -553,6 +583,7 @@ export function parseCustomModelOverridesBody(
  *  is NOT a section — it connects via POST /api/custom-provider. */
 export const SETTINGS_SECTIONS = {
 	general: parseGeneralSettingsBody,
+	companion: parseCompanionSettingsBody,
 	chat: parseSettingsBody,
 	agent: parseAgentSettingsBody,
 	appearance: parseAppearanceSettingsBody,

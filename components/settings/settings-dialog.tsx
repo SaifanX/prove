@@ -33,7 +33,7 @@ import {
 	type ReactNode,
 	type RefObject,
 } from "react";
-import { BotIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
+import { BotIcon, ChevronLeftIcon, ChevronRightIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, SmartphoneIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import { PluginIdentityIcon } from "@/components/plugin-icon";
 import { useInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
@@ -42,6 +42,7 @@ import {
 	resolveExpandByDefault,
 	type AppearanceSettings,
 	type CompactionSettings,
+	type CompanionSettings,
 	type DisclosureKind,
 	type GraphSettings,
 	type PluginInfo,
@@ -58,6 +59,7 @@ import { KeysSection } from "./keys-section.tsx";
 import { Hint } from "@/components/ui/hint";
 import { AppearanceSection, GraphSection, StartExpandedSwitches } from "./appearance-section.tsx";
 import { KeyboardSection } from "./keyboard-section.tsx";
+import { CompanionSection } from "./companion-section.tsx";
 import { PluginsSection } from "./plugins-section.tsx";
 import { PluginSettingsPage } from "./plugin-settings-page.tsx";
 import { usePlugins } from "@/components/plugins";
@@ -73,6 +75,7 @@ const SECTIONS = [
 	{ id: "appearance", label: "Appearance", icon: PaletteIcon },
 	{ id: "graph", label: "Graph", icon: WaypointsIcon },
 	{ id: "keyboard", label: "Keyboard", icon: KeyboardIcon, hint: "Stored on this device" },
+	{ id: "companion", label: "Mobile", icon: SmartphoneIcon },
 	{ id: "general", label: "General", icon: SettingsIcon },
 ] as const;
 type SectionId = (typeof SECTIONS)[number]["id"] | "plugins" | "core-plugins" | `plugin:${string}`;
@@ -241,14 +244,13 @@ export function SettingsDialogBody({
 		};
 	}, []);
 	const [active, setActive] = useState<SectionId>(initialSection);
-	// A deep-link fired while the dialog is ALREADY open (first exercised by
-	// the wave-6 embedding picker's "Add a provider key first…" link — the
-	// picker itself died with wave 7, the mechanism is general) changes
-	// initialSection under our feet — follow it, or the link silently does
-	// nothing.
+	// Two-screen mobile drill-down: show the section picker list first on
+	// narrow screens unless deep-linked to a specific row/non-default section.
+	const [mobileDetail, setMobileDetail] = useState<boolean>(initialRow !== null);
 	useEffect(() => {
 		setActive(initialSection);
-	}, [initialSection, navigationRequest]);
+		if (initialRow !== null || navigationRequest > 0) setMobileDetail(true);
+	}, [initialSection, initialRow, navigationRequest]);
 
 	const enabledPlugins = snapshot.plugins.filter(plugin => plugin.info.enabled && (plugin.info.origin === "core" || snapshot.communityEnabled));
 	const activePluginId = active.startsWith("plugin:") ? active.slice("plugin:".length) : null;
@@ -314,7 +316,7 @@ export function SettingsDialogBody({
 	 *  schema mistake caught by the validation surface). */
 	const write = useCallback(
 		async (
-			section: "general" | "agent" | "models" | "appearance" | "graph" | "compaction" | "records",
+			section: "general" | "companion" | "agent" | "models" | "appearance" | "graph" | "compaction" | "records",
 			body: object,
 			confirms?: (stored: UserSettings) => boolean,
 		): Promise<boolean> => {
@@ -408,12 +410,26 @@ export function SettingsDialogBody({
 			aria-modal="true"
 			aria-label="Settings"
 			data-testid="settings-dialog"
-			className="settings-dialog-pop flex h-[620px] max-h-[85vh] w-[920px] max-w-[90vw] flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl"
+			className="settings-dialog-pop flex h-dvh max-h-dvh w-screen max-w-none flex-col overflow-hidden border-0 bg-card shadow-xl md:h-[620px] md:max-h-[85vh] md:w-[920px] md:max-w-[90vw] md:rounded-md md:border md:border-border"
 			onClick={(e) => e.stopPropagation()}
 		>
 			{/* Header — the app's quiet CMU title language. */}
-			<header className="flex h-15 shrink-0 items-center gap-3 border-b border-border px-5">
-				<h2 className="font-title text-2xl tracking-tight">Settings</h2>
+			<header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-3 md:h-15 md:gap-3 md:px-5">
+				{mobileDetail && (
+					<button
+						type="button"
+						aria-label="Back to settings sections"
+						data-testid="settings-mobile-back"
+						onClick={() => setMobileDetail(false)}
+						className="flex h-9 items-center gap-1 rounded-sm px-2 font-ui text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
+					>
+						<ChevronLeftIcon className="size-4" aria-hidden="true" />
+						<span>Settings</span>
+					</button>
+				)}
+				<h2 className="truncate font-title text-xl tracking-tight md:text-2xl">
+					{mobileDetail ? (navSections.find(s => s.id === selected)?.label ?? "Settings") : "Settings"}
+				</h2>
 				<Hint
 						// Esc closes through the shared interaction owner.
 						label="Close"
@@ -440,13 +456,13 @@ export function SettingsDialogBody({
 					</Hint>
 			</header>
 
-			<div className="flex min-h-0 flex-1">
+			<div className="flex min-h-0 flex-1 flex-col md:flex-row">
 				{/* Left nav — mono labels and theme-inherited decorative icons,
-					    active = bg-accent. */}
+					    active = bg-accent. Two-screen drill-down on mobile. */}
 				<nav
 					aria-label="Settings sections"
 					data-testid="settings-nav"
-					className="flex min-h-0 w-48 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border p-2"
+					className={`min-h-0 w-full flex-1 flex-col gap-1 overflow-y-auto p-3 md:flex md:w-48 md:flex-none md:shrink-0 md:border-r md:border-border md:p-2 ${mobileDetail ? "hidden" : "flex"}`}
 				>
 					{navSections.map((s, index) => (
 						<div key={s.id} className="shrink-0">
@@ -455,16 +471,20 @@ export function SettingsDialogBody({
 								type="button"
 								data-testid={`settings-nav-${s.id}`}
 								aria-current={selected === s.id}
-								className={`flex w-full items-center gap-2 break-words rounded-sm px-3 py-1.5 text-left font-ui text-sm transition-colors ${
+								className={`flex w-full items-center gap-2.5 break-words rounded-sm px-3 py-3 text-left font-ui text-sm transition-colors md:gap-2 md:py-1.5 ${
 									selected === s.id
 										? "bg-accent text-foreground"
 										: "text-muted-foreground hover:bg-accent hover:text-foreground"
 								}`}
-								onClick={() => setActive(s.id)}
+								onClick={() => {
+									setActive(s.id);
+									setMobileDetail(true);
+								}}
 							>
 								{"icon" in s ? <s.icon aria-hidden="true" focusable="false" className="size-3.5 shrink-0" />
 									: <PluginIdentityIcon info={s.plugin} className="size-3.5 shrink-0" />}
-								<span className="min-w-0">{s.label}</span>
+								<span className="min-w-0 flex-1">{s.label}</span>
+								<ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground/60 md:hidden" />
 							</button>
 							{s.id === "plugins" && <hr className="my-2 border-border" />}
 						</div>
@@ -479,7 +499,7 @@ export function SettingsDialogBody({
 				    nothing may shift when the lock engages. */}
 				<div
 					ref={contentRef}
-					className="min-w-0 flex-1 overflow-y-auto"
+					className={`min-w-0 flex-1 overflow-y-auto md:block ${mobileDetail ? "block" : "hidden"}`}
 					data-testid="settings-content"
 				>
 					{error && !activePluginId && selected !== "plugins" && selected !== "core-plugins" && (
@@ -581,6 +601,20 @@ export function SettingsDialogBody({
 									testid="section-keyboard"
 								>
 									<KeyboardSection />
+								</SettingsSection>
+							)}
+							{active === "companion" && (
+								<SettingsSection
+									title="Mobile Companion"
+									hint="Connect the Android companion app over LAN, Tailscale, or a tunnel."
+									testid="section-companion"
+								>
+									<CompanionSection
+										companion={record.companion}
+										onSectionChange={(next: CompanionSettings) =>
+											write("companion", next)
+										}
+									/>
 								</SettingsSection>
 							)}
 						</div>

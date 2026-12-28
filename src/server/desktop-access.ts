@@ -1,5 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
+import { extractCompanionToken, verifyCompanionToken } from "./companion.ts";
+import { readSettings } from "../store/settings.ts";
 
 /** Browser-only mode: `next dev` / `next start` without the desktop shell's
  * per-launch secret. */
@@ -54,9 +56,26 @@ export function browserHostAllowed(host: string | null, env: Record<string, stri
 	return allowed.includes(hostname);
 }
 
+function companionAuthorized(headers: Headers): boolean {
+	if (readSettings()?.companion?.enabled !== true) return false;
+	const token = extractCompanionToken(headers);
+	return token !== null && verifyCompanionToken(token) !== null;
+}
+
+function isPublicCompanionHandshake(request: Request): boolean {
+	try {
+		const { pathname } = new URL(request.url);
+		return pathname === "/api/companion/ping" || pathname === "/api/companion/pair" || pathname === "/api/companion/session";
+	} catch {
+		return false;
+	}
+}
+
 /** Shared by Proxy and the streamed document route that deliberately bypasses
  * Proxy's truncated body clone. Check before any route-specific work. */
 export function apiRequestRefusal(request: Request, env: Record<string, string | undefined> = process.env): string | undefined {
+	if (isPublicCompanionHandshake(request) && readSettings()?.companion?.enabled === true) return undefined;
+	if (companionAuthorized(request.headers)) return undefined;
 	if (browserOnlyMode(env)) return browserAPIRefusal(request, env);
 	if (!desktopAPIAuthorized(request.headers, env)) return "Desktop API access requires the trusted LearnHarness window.";
 }

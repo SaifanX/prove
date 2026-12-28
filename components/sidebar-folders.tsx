@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
-import { ChevronRightIcon, FolderIcon, FolderOpenIcon } from "lucide-react";
+import { ChevronRightIcon, FolderIcon, FolderOpenIcon, MoreHorizontalIcon } from "lucide-react";
+import { useLongPress } from "@/components/use-long-press";
 import { canMoveFolder, type OrganizationAction, type SourceFolder, type SourceOrganization } from "@/src/core";
 import { EditableSourceName, SOURCE_DRAG_TYPE, SourceDragRow } from "@/components/source-folder-tree";
 import { cn } from "@/lib/utils";
@@ -112,10 +113,17 @@ export function SidebarFolderRow({ folder, depth, open, dropActive, renaming, on
 	onRenameDone: () => void;
 }) {
 	const Icon = open ? FolderOpenIcon : FolderIcon;
+	const longPress = useLongPress((el) => {
+		onContextMenu({
+			preventDefault() {},
+			stopPropagation() {},
+			currentTarget: el,
+		} as unknown as ReactMouseEvent<HTMLButtonElement>);
+	});
 	return (
 		<SourceDragRow kind="folder" id={folder.id} name={folder.name} enabled={draggable && !renaming}
 			data-testid={`sidebar-folder-row-${folder.id}`} data-drop-active={dropActive}
-			style={{ marginLeft: sidebarRowBox(depth).marginLeft }} className={cn("relative transition-colors", dropActive && "bg-accent/50")}>
+			style={{ marginLeft: sidebarRowBox(depth).marginLeft }} className={cn("group/folder relative transition-colors", dropActive && "bg-accent/50")}>
 			{renaming ? (
 				<div className={cn("flex w-full items-center gap-1 pr-3", compact ? SIDEBAR_COMPACT_ROW : "py-1.5")} style={{ paddingLeft: sidebarFolderBox(depth).paddingLeft }}>
 					<ChevronRightIcon aria-hidden="true" className={cn("size-3.5 shrink-0 text-muted-foreground/70", open && "rotate-90")} />
@@ -124,15 +132,35 @@ export function SidebarFolderRow({ folder, depth, open, dropActive, renaming, on
 						onSave={async (name) => { if (name !== folder.name) await onRename(name); onRenameDone(); }} />
 				</div>
 			) : (
+				<>
 				<button type="button" data-testid={`sidebar-folder-${folder.id}`} aria-expanded={open}
 					aria-label={`${open ? "Collapse" : "Expand"} folder ${folder.name}`}
-					onClick={onToggle} onContextMenu={onContextMenu}
-					className={cn("flex w-full items-center gap-1 pr-3 text-left hover:bg-accent", compact ? SIDEBAR_COMPACT_ROW : "py-1.5")}
+					onClick={() => {
+						if (longPress.consumeClick()) return;
+						onToggle();
+					}}
+					onContextMenu={onContextMenu}
+					{...longPress.handlers}
+					className={cn("flex w-full select-none items-center gap-1 pr-9 text-left hover:bg-accent [-webkit-touch-callout:none] md:pr-3 md:group-hover/folder:pr-9", compact ? SIDEBAR_COMPACT_ROW : "py-1.5")}
 					style={{ paddingLeft: sidebarFolderBox(depth).paddingLeft }}>
 					<ChevronRightIcon aria-hidden="true" className={cn("size-3.5 shrink-0 text-muted-foreground/70", open && "rotate-90")} />
 					<Icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 					<span className={cn("min-w-0 flex-1 truncate", sidebarNameFont(compact))}>{folder.name}</span>
 				</button>
+				<button
+					type="button"
+					aria-label={`More options for folder ${folder.name}`}
+					aria-haspopup="menu"
+					data-testid={`sidebar-folder-menu-${folder.id}`}
+					onClick={(e) => {
+						e.stopPropagation();
+						onContextMenu(e);
+					}}
+					className="absolute right-1 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-background/80 hover:text-foreground md:opacity-0 md:group-hover/folder:opacity-100 md:focus-visible:opacity-100"
+				>
+					<MoreHorizontalIcon className="size-4" aria-hidden="true" />
+				</button>
+				</>
 			)}
 		</SourceDragRow>
 	);

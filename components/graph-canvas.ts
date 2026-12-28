@@ -652,6 +652,9 @@ export class GraphCanvasRenderer {
 
 	private resizeObserver: ResizeObserver;
 	private downPos: Pt | null = null;
+	private longPressTimer: ReturnType<typeof setTimeout> | null = null;
+	private longPressOrigin: Pt | null = null;
+	private longPressFired = false;
 
 	// ── Cached world geometry ─────────────────────────────────────────────
 	// Everything above is drawn per frame; everything below is derived from
@@ -714,6 +717,7 @@ export class GraphCanvasRenderer {
 		canvas.addEventListener("pointermove", this.onPointerMove);
 		canvas.addEventListener("pointerdown", this.onPointerDown);
 		canvas.addEventListener("pointerup", this.onPointerUp);
+		canvas.addEventListener("pointercancel", this.onPointerCancel);
 		canvas.addEventListener("pointerleave", this.onPointerLeave);
 		// Right-click → the caller's context menu (node interlude). Always
 		// preventDefault: the native menu on a full-bleed custom canvas is
@@ -931,9 +935,11 @@ export class GraphCanvasRenderer {
 		this.resizeObserver.disconnect();
 		select(this.canvas).on(".zoom", null);
 		this.canvas.removeEventListener("wheel", this.onWheel);
+		this.clearLongPress();
 		this.canvas.removeEventListener("pointermove", this.onPointerMove);
 		this.canvas.removeEventListener("pointerdown", this.onPointerDown);
 		this.canvas.removeEventListener("pointerup", this.onPointerUp);
+		this.canvas.removeEventListener("pointercancel", this.onPointerCancel);
 		this.canvas.removeEventListener("pointerleave", this.onPointerLeave);
 		this.canvas.removeEventListener("contextmenu", this.onContextMenu);
 		this.canvas.style.cursor = "";
@@ -956,8 +962,19 @@ export class GraphCanvasRenderer {
 		this.markDirty();
 	};
 
+	private clearLongPress(): void {
+		if (this.longPressTimer !== null) {
+			clearTimeout(this.longPressTimer);
+			this.longPressTimer = null;
+		}
+		this.longPressOrigin = null;
+	}
+
 	private onPointerMove = (e: PointerEvent) => {
 		const pos = this.eventPos(e);
+		if (this.longPressOrigin && Math.hypot(pos.x - this.longPressOrigin.x, pos.y - this.longPressOrigin.y) > CLICK_SLOP) {
+			this.clearLongPress();
+		}
 		if (this.dragId) {
 			const n = this.simById.get(this.dragId);
 			if (n) {
@@ -1007,6 +1024,26 @@ export class GraphCanvasRenderer {
 			}
 			this.dragId = node.id;
 			this.dragOrigin = pos;
+			this.longPressFired = false;
+			this.clearLongPress();
+			if (e.pointerType === "touch") {
+				this.longPressOrigin = pos;
+				const nodeId = node.id;
+				this.longPressTimer = setTimeout(() => {
+					this.longPressTimer = null;
+					this.longPressOrigin = null;
+					this.longPressFired = true;
+					this.dragId = null;
+					this.dragOrigin = null;
+					const sn = this.simById.get(nodeId);
+					if (sn) {
+						sn.fx = null;
+						sn.fy = null;
+					}
+					this.canvas.style.cursor = "";
+					this.callbacks.onContext(nodeId, pos);
+				}, 500);
+			}
 			const n = this.simById.get(node.id);
 			if (n) {
 				n.fx = n.x;
@@ -1022,6 +1059,11 @@ export class GraphCanvasRenderer {
 
 	private onPointerUp = (e: PointerEvent) => {
 		if (e.button !== 0) return; // right-click is context-menu territory
+		this.clearLongPress();
+		if (this.longPressFired) {
+			this.longPressFired = false;
+			return;
+		}
 		// Node press ending: click (no slop) → select; drag → release-and-relax.
 		if (this.dragId) {
 			const id = this.dragId;
@@ -1068,7 +1110,24 @@ export class GraphCanvasRenderer {
 		this.callbacks.onContext(node?.id ?? null, pos);
 	};
 
+	private onPointerCancel = () => {
+		this.clearLongPress();
+		this.longPressFired = false;
+		if (this.dragId) {
+			const n = this.simById.get(this.dragId);
+			if (n) {
+				n.fx = null;
+				n.fy = null;
+			}
+			this.dragId = null;
+			this.dragOrigin = null;
+			this.canvas.style.cursor = "";
+		}
+		this.downPos = null;
+	};
+
 	private onPointerLeave = () => {
+		this.clearLongPress();
 		if (this.dragId) return; // pointer capture keeps the drag alive
 		this.downPos = null;
 		this.setHover(null);

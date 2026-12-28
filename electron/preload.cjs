@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld("lh", {
 	getPathForFile: (file) => webUtils.getPathForFile(file),
 	chooseAttachmentFolder: () => ipcRenderer.invoke("lh:attachment:pick", "folder"),
 	openPluginsFolder: () => ipcRenderer.invoke("lh:plugins:open-folder"),
+	syncCompanion: () => ipcRenderer.invoke("lh:companion:sync"),
 	// Host-owned preferences only. Main checks the exact sender and key/codec.
 	uiPreferences: {
 		// Synchronous, so a saved value is there before the first action that needs it.

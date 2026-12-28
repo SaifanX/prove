@@ -87,7 +87,7 @@ function TranscriptWidthSlider({ value, onCommit }: { value: number | null; onCo
 	}, []);
 	const draftRem = draft >= TRANSCRIPT_FULL_POSITION ? null : draft;
 	return (
-		<span className="flex items-center gap-2">
+		<span className="flex w-full items-center gap-2 sm:w-auto">
 			<input
 				ref={inputRef}
 				type="range"
@@ -99,9 +99,9 @@ function TranscriptWidthSlider({ value, onCommit }: { value: number | null; onCo
 				step={TRANSCRIPT_WIDTH_STEP_REM}
 				value={draft}
 				onChange={(e) => setDraft(Number(e.target.value))}
-				className="h-1.5 w-40 accent-primary"
+				className="h-1.5 min-w-0 flex-1 accent-primary sm:w-40 sm:flex-none"
 			/>
-			<span data-testid="transcript-width-value" className="w-12 text-right text-[11px] tabular-nums text-muted-foreground">{transcriptWidthLabel(draftRem)}</span>
+			<span data-testid="transcript-width-value" className="w-12 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">{transcriptWidthLabel(draftRem)}</span>
 		</span>
 	);
 }
@@ -370,7 +370,7 @@ export function AppearanceSection({
 						Reset all
 					</button>
 				</div>
-				<div className="grid grid-cols-2 gap-x-10 gap-y-2">
+				<div className="grid grid-cols-1 gap-x-10 gap-y-2 md:grid-cols-2">
 					{THEME_COLOR_KEYS.map((key) => (
 						<ColorOverrideRow
 							key={key}

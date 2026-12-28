@@ -40,6 +40,7 @@ import {
 	type GeneralSettings,
 	type DictationSettings,
 	type CompactionSettings,
+	type CompanionSettings,
 	type CustomModel,
 	type CustomModelOverride,
 	type GraphSettings,
@@ -81,6 +82,7 @@ export function resolveExpandByDefault(stored: AppearanceSettings["expandByDefau
 /** The concrete view: every knob resolved, no absent fields. */
 export interface EffectiveSettings {
 	general: Required<GeneralSettings>;
+	companion: Required<CompanionSettings>;
 	dictation: Required<DictationSettings>;
 	agent: {
 		workerRequestConcurrency: number;
@@ -205,6 +207,11 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 	return {
 		general: {
 			autoUpdate: record?.general?.autoUpdate ?? FACTORY_SETTINGS.general.autoUpdate,
+		},
+		companion: {
+			enabled: record?.companion?.enabled ?? FACTORY_SETTINGS.companion.enabled,
+			port: record?.companion?.port ?? FACTORY_SETTINGS.companion.port,
+			publicUrl: record?.companion?.publicUrl ?? FACTORY_SETTINGS.companion.publicUrl,
 		},
 		dictation: { ...FACTORY_SETTINGS.dictation, ...record?.dictation },
 		agent: {

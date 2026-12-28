@@ -31,8 +31,11 @@ export function placeSideThread({ kind, rect, viewport, contentHeight }: {
 		const minimum = Math.min(MIN_HEIGHT, cap, Math.max(0, viewport.height - 2 * EDGE));
 		const maxHeight = Math.min(cap, kind === "dock" ? Math.max(above, minimum) : above);
 		const bottom = viewport.height - rect.top + GAP;
+		const maxW = Math.max(0, viewport.width - 2 * EDGE);
+		const width = Math.min(Math.max(rect.right - rect.left, Math.min(280, maxW)), maxW);
+		const left = Math.max(EDGE, Math.min(rect.left, viewport.width - EDGE - width));
 		return clearTrafficLights({
-			style: { left: rect.left, width: rect.right - rect.left, bottom: kind === "dock" ? Math.min(bottom, viewport.height - EDGE - maxHeight) : bottom },
+			style: { left, width, bottom: kind === "dock" ? Math.min(bottom, viewport.height - EDGE - maxHeight) : bottom },
 			maxHeight,
 		}, contentHeight, viewport);
 	}

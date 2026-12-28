@@ -36,6 +36,7 @@ const { desktopAPIHeaders } = require("./desktop-api.cjs");
 const { repointDesktopEntries } = require("./desktop-entry.cjs");
 const { registerUIPreferences } = require("./ui-preferences.cjs");
 const { openWebSubscriptionBrowser } = require("./web-subscription-browser.cjs");
+const { createCompanionProxyManager } = require("./companion-proxy.cjs");
 const { randomBytes } = require("node:crypto");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -152,6 +153,7 @@ if (process.argv.includes("--browser-service")) {
 }
 
 let serverProcess = null;
+let companionProxy = null;
 let chatgpt = null;
 let chatgptChild = null;
 let subscriptions = null;
@@ -278,23 +280,24 @@ function startServer(port) {
 }
 
 /** No "ready" event exists — poll until the server answers (docs-confirmed). */
-function waitUntilUp(url, tries = 150) {
+function waitUntilUp(url, tries = 180) {
 	return new Promise((resolve, reject) => {
-		const attempt = (n) => {
+		const attempt = (n, delayMs) => {
 			const req = http.get(url, (res) => {
 				res.resume();
 				resolve(res.statusCode !== undefined);
 			});
 			req.on("error", () => {
 				if (n <= 0) reject(new Error(`server never answered on ${url}`));
-				else setTimeout(() => attempt(n - 1), 200);
+				else setTimeout(() => attempt(n - 1, Math.min(200, delayMs * 2)), delayMs);
 			});
 		};
-		attempt(tries);
+		attempt(tries, 25);
 	});
 }
 
 function killServer() {
+	void companionProxy?.stop();
 	chatgpt?.close();
 	subscriptions?.close();
 	if (!serverProcess) return;
@@ -727,14 +730,9 @@ async function main() {
 	// spawn, no packaging, full HMR. The rest of this shell still applies
 	// (guards, menu, single instance).
 	const devUrl = process.env.LH_DEV_URL;
-	const url = devUrl ?? `http://127.0.0.1:${await freePort()}`;
+	const portPromise = devUrl ? null : freePort();
+	let url = devUrl ?? "";
 	if (!devUrl) {
-		desktopAPISecret = randomBytes(32).toString("hex");
-		const ownedOrigin = new URL(url).origin;
-		// All URLs, not only /api: remove the header again on external redirects.
-		session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["<all_urls>"] }, (details, callback) => {
-			callback({ requestHeaders: desktopAPIHeaders(details, ownedOrigin, desktopAPISecret, [...trustedAppWindows]) });
-		});
 		chatgpt = createChatGPT({
 			store: fileStore(path.join(app.getPath("userData"), "chatgpt-credentials.json")),
 			openExternal: (target) => shell.openExternal(target),
@@ -752,12 +750,26 @@ async function main() {
 				for (const win of BrowserWindow.getAllWindows()) win.webContents.send("lh:subscriptions:changed");
 			},
 		});
-		await subscriptions.ready;
+		const [port] = await Promise.all([portPromise, subscriptions.ready]);
+		url = `http://127.0.0.1:${port}`;
+		desktopAPISecret = randomBytes(32).toString("hex");
+		const ownedOrigin = new URL(url).origin;
+		// All URLs, not only /api: remove the header again on external redirects.
+		session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["<all_urls>"] }, (details, callback) => {
+			callback({ requestHeaders: desktopAPIHeaders(details, ownedOrigin, desktopAPISecret, [...trustedAppWindows]) });
+		});
 		log(`starting server: ${serverEntry()}`);
 		log(`data dir: ${DATA_DIR()}${fs.existsSync(AUTH_FILE()) ? " · auth.json: present" : " · auth.json: ABSENT (no BYOK keys yet)"}`);
-		await startServer(new URL(url).port);
+		await startServer(port);
 		await waitUntilUp(url);
 		log(`server up: ${url}`);
+		companionProxy = createCompanionProxyManager({
+			targetOrigin: url,
+			dataDir,
+			desktopSecret: desktopAPISecret,
+			log,
+		});
+		await companionProxy.sync().catch((err) => log(`companion proxy failed: ${err?.message ?? err}`));
 	} else {
 		log(`dev mode: ${devUrl} — waiting for server`);
 		const { waitForDevServer } = require("./dev-server-readiness.cjs");
@@ -815,6 +827,12 @@ async function main() {
 		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
 		const folder = path.join(dataDir, "plugins");
 		if (!(await fs.promises.lstat(folder)).isDirectory() || await shell.openPath(folder)) throw new Error("Could not open the plugins folder.");
+	});
+
+	ipcMain.handle("lh:companion:sync", async (event) => {
+		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		if (!companionProxy) return { enabled: false, port: 3456, devMode: Boolean(devUrl) };
+		return companionProxy.sync();
 	});
 
 	installMenu();

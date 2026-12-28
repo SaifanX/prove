@@ -144,9 +144,9 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 		    its CSS length must remain measurable during auto-suppression. */}
 		<div ref={overlayProbe} data-right-panel-wco-probe="" aria-hidden="true" className="pointer-events-none invisible absolute top-0 left-0 h-0" style={{ width: "var(--lh-wco-right, 0px)" }} />
 		<aside ref={region} id={id} data-right-panel="" data-lh-panel="side" aria-label="Right panel" hidden={!open} inert={!open} aria-hidden={!open || undefined}
-		className="lh-right-panel lh-no-drag relative flex min-h-0 min-w-0 shrink-0 flex-col items-end bg-background"
-		style={{ "--lh-panel-width": geometry.total ? `${geometry.width}px` : "22rem", maxWidth: "100%" } as React.CSSProperties}>
-		<div data-right-panel-inner="" className="flex h-full min-h-0 shrink-0 flex-col" style={{ width: "calc(var(--lh-panel-width) - 1px)" }}>
+		className="lh-right-panel lh-no-drag fixed inset-0 z-40 flex min-h-0 min-w-0 shrink-0 flex-col items-end bg-background md:relative md:inset-auto md:z-auto"
+		style={{ "--lh-panel-width": geometry.total && geometry.total < 768 ? "100vw" : geometry.total ? `${geometry.width}px` : "22rem", maxWidth: "100%" } as React.CSSProperties}>
+		<div data-right-panel-inner="" className="flex h-full min-h-0 w-full shrink-0 flex-col md:w-[calc(var(--lh-panel-width)-1px)]">
 			{state && snapshot.entries.length > 0 && <div data-right-panel-header="" className="shrink-0"><TopBar sidebarToggle={false}>
 				<RightPanelHideButton onHide={state.hide} />
 				<RightPanelTabs state={state} entries={snapshot.entries} active={snapshot.active} />
@@ -159,7 +159,7 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 		{/* Last in DOM: the resize hitbox carves out even the native drag band. */}
 		<div role="separator" aria-label="Resize right panel" aria-orientation="vertical" tabIndex={0}
 			aria-valuemin={Math.round(panelWidth(0, geometry.total, geometry.chromeMinimum))} aria-valuemax={Math.round(panelWidth(Infinity, geometry.total, geometry.chromeMinimum))} aria-valuenow={Math.round(geometry.width)}
-			className="lh-no-drag absolute inset-y-0 -left-1 z-20 w-2 touch-none cursor-col-resize hover:bg-primary/25 focus-visible:bg-primary/25 focus-visible:outline-none"
+			className="lh-no-drag absolute inset-y-0 -left-1 z-20 hidden w-2 touch-none cursor-col-resize hover:bg-primary/25 focus-visible:bg-primary/25 focus-visible:outline-none md:block"
 			onPointerDown={event => {
 				if (event.button !== 0) return;
 				event.preventDefault(); drag.current = { pointer: event.pointerId, x: event.clientX, width: region.current!.getBoundingClientRect().width, lifetime: state?.getPageLifetime() };

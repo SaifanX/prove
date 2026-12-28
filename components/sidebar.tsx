@@ -10,7 +10,8 @@ import { isPluginSessionKindId } from "@/src/core";
 import { matchesSessionFilter, recordOfKind, sessionFilters, sessionKindOf, type CatalogSessionKind, type SessionFilter } from "@/components/session-kind-catalog";
 import { clearOpeningPrompt } from "@/components/opening-prompt";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { DumbbellIcon, FolderPlusIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
+import { DumbbellIcon, FolderPlusIcon, MoreHorizontalIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
+import { useLongPress } from "@/components/use-long-press";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -89,6 +90,8 @@ declare global {
 			chooseAttachmentFolder?: () => Promise<string | null>;
 			/** Open only the app-owned community plugins directory. */
 			openPluginsFolder?: () => Promise<void>;
+			/** Sync the companion LAN/Tailscale HTTP proxy with saved settings. */
+			syncCompanion?: () => Promise<{ enabled: boolean; port: number; devMode?: boolean }>;
 			/** Host-owned device UI preferences. Not a plugin API. */
 			uiPreferences?: DesktopUIPreferences;
 			/** External Next desktop-dev uses the server's web connections. */
@@ -117,9 +120,10 @@ declare global {
 	}
 }
 
-const SidebarContext = createContext<{ open: boolean; requestedOpen: boolean; toggle: () => void }>({
+const SidebarContext = createContext<{ open: boolean; requestedOpen: boolean; isMobile: boolean; toggle: () => void }>({
 	open: false,
 	requestedOpen: false,
+	isMobile: false,
 	toggle: () => {},
 });
 
@@ -141,6 +145,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	// mismatch); the stored value is applied after mount.
 	const [open, setOpen] = useState(false);
 	const [narrow, setNarrow] = useState(false);
+	const [isMobile, setIsMobile] = useState(false);
 	const [mounted, setMounted] = useState(false);
 
 	useEffect(() => {
@@ -165,8 +170,10 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		void window.lh?.getZoom?.().then(setZoomVar);
 
 		const stored = localStorage.getItem(STORAGE_KEY);
-		// Default: open (first run introduces the sidebar).
-		setOpen(stored === null ? true : stored === "1");
+		const mobile = window.innerWidth < 768;
+		setIsMobile(mobile);
+		// Default: open on desktop, closed on mobile drawer.
+		setOpen(stored === null ? !mobile : stored === "1");
 		setMounted(true);
 		return () => off?.();
 	}, []);
@@ -176,8 +183,10 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	// Both this and the mount effect land before the first paint, so a
 	// narrow window never flashes the open sidebar on load.
 	useEffect(() => {
-		if (!IS_ELECTRON) return; // plain-browser tabs open freely
-		const onResize = () => setNarrow(window.innerWidth < SIDEBAR_AUTOCLOSE);
+		const onResize = () => {
+			setIsMobile(window.innerWidth < 768);
+			if (IS_ELECTRON) setNarrow(window.innerWidth < SIDEBAR_AUTOCLOSE);
+		};
 		onResize();
 		window.addEventListener("resize", onResize);
 		return () => window.removeEventListener("resize", onResize);
@@ -215,7 +224,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, [toggle]);
 
 	return (
-		<SidebarContext.Provider value={{ open: open && !narrow, requestedOpen: open, toggle }}>
+		<SidebarContext.Provider value={{ open: open && !narrow, requestedOpen: open, isMobile, toggle }}>
 			{/* transitions gated on mount: no slide-in flash on page load */}
 			<div className={cn("flex h-dvh", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity]")}>{children}</div>
 		</SidebarContext.Provider>
@@ -350,18 +359,35 @@ export function SessionRow({
 	/** Keyboard-cycle highlight (shortcut wave A: Alt+↑/↓ + Alt+Enter) —
 	 *  visually distinct from the active session, which stays filled. */
 	kbdSelected?: boolean;
-	/** Right-click opens the context menu (wave 6: Rename / Delete). */
+	/** Right-click or long-press opens the context menu (wave 6: Rename / Delete / Extract). */
 	onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
+	const longPress = useLongPress(
+		onContextMenu
+			? (el) => {
+					const fakeEvent = {
+						preventDefault() {},
+						stopPropagation() {},
+						currentTarget: el,
+					} as unknown as React.MouseEvent<HTMLButtonElement>;
+					onContextMenu(fakeEvent);
+				}
+			: undefined,
+	);
 	return (
+		<div className="group/row relative flex w-full items-center">
 		<button
 			type="button"
-			onClick={onOpen}
+			onClick={() => {
+				if (longPress.consumeClick()) return;
+				onOpen();
+			}}
 			onContextMenu={onContextMenu}
+			{...longPress.handlers}
 			data-testid={kbdSelected ? "session-row-kbd" : "session-row"}
 			data-session-id={chat.id}
 			className={cn(
-				"relative flex w-full items-center gap-2 pr-3 text-left hover:bg-accent",
+				"relative flex w-full select-none items-center gap-2 pr-9 text-left hover:bg-accent [-webkit-touch-callout:none] md:pr-3 md:group-hover/row:pr-9",
 				compact ? SIDEBAR_COMPACT_ROW : "py-2",
 				active && "bg-accent",
 				kbdSelected && !active && "bg-accent/60 ring-1 ring-inset ring-border",
@@ -387,6 +413,22 @@ export function SessionRow({
 				/>
 			)}
 		</button>
+		{onContextMenu && (
+			<button
+				type="button"
+				aria-label={`More options for ${chat.title}`}
+				aria-haspopup="menu"
+				data-testid="session-row-menu"
+				onClick={(e) => {
+					e.stopPropagation();
+					onContextMenu(e);
+				}}
+				className="absolute right-1 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-background/80 hover:text-foreground md:opacity-0 md:group-hover/row:opacity-100 md:focus-visible:opacity-100"
+			>
+				<MoreHorizontalIcon className="size-4" aria-hidden="true" />
+			</button>
+		)}
+		</div>
 	);
 }
 
@@ -454,7 +496,7 @@ const KIND_FILTER_KEY = "lh:session-kind-filter";
 function SessionsSidebar() {
 	const { appearance: { compactSessionList } } = useAppearance();
 	const interactions = useInteractionLayers();
-	const { open, toggle } = useSidebar();
+	const { open, isMobile, toggle } = useSidebar();
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
 	const [storedFilter, setKindFilter] = useState<SessionKindFilter>("all");
@@ -722,9 +764,17 @@ function SessionsSidebar() {
 	useEffect(() => {
 		if (!open) return;
 		void refresh();
-		// Opening + navigation refetch; while open, the events channel owns
-		// freshness (S6) — no interval, nothing standing.
-	}, [open, pathname, refresh]);
+		// Opening refetches; while open, the events channel owns freshness
+		// (S6) — no navigation refetch, no interval, nothing standing.
+	}, [open, refresh]);
+
+	const prevMobilePathRef = useRef(pathname);
+	useEffect(() => {
+		if (prevMobilePathRef.current !== pathname) {
+			prevMobilePathRef.current = pathname;
+			if (isMobile && open) toggle();
+		}
+	}, [pathname, isMobile, open, toggle]);
 
 	/* ── Folders (approved plan): drag to move, right-click a folder for
 	   Rename / New subfolder / Delete. ── */
@@ -866,9 +916,22 @@ function SessionsSidebar() {
 	});
 
 	return (
+		<>
+		{isMobile && open && (
+			<div
+				aria-hidden="true"
+				data-testid="mobile-sidebar-backdrop"
+				className="fixed inset-0 z-30 bg-background/60 backdrop-blur-[2px]"
+				onClick={toggle}
+			/>
+		)}
 		<aside
 			data-lh-panel="sidebar"
-			className={cn("sidebar-motion relative shrink-0 overflow-hidden duration-200", open ? "w-72" : "w-0")}
+			className={cn(
+				"sidebar-motion shrink-0 overflow-hidden duration-200",
+				isMobile ? "fixed inset-y-0 left-0 z-40 shadow-2xl" : "relative",
+				open ? "w-72" : "w-0",
+			)}
 			aria-hidden={!open}
 		>
 			<div className="flex h-full w-72 flex-col border-r bg-background">
@@ -1110,7 +1173,10 @@ function SessionsSidebar() {
 						<Hint label="Settings" action="open-settings" side="right">
 							<button
 								type="button"
-								onClick={() => openSettings()}
+								onClick={() => {
+									if (isMobile && open) toggle();
+									openSettings();
+								}}
 								data-testid="settings-entry"
 								className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 							>
@@ -1253,6 +1319,7 @@ function SessionsSidebar() {
 					onDeleted={onFolderDeleted}
 				/>
 			</aside>
+		</>
 	);
 }
 

@@ -35,6 +35,7 @@ export function useLearnerImageClipboard(enabled: boolean, owner?: ClipboardImag
 		capture: () => captureFrom(draft),
 		captureFrom,
 		remove: (id: number) => { draft.remove(new Set([id])); onRemove?.(); refresh(); },
+		addFiles: (files: File[]) => { draft.add(files); refresh(); },
 		onPasteImages(event: ClipboardEvent) {
 			if (enabled && isInteractionScopeEligible(event.currentTarget as HTMLElement, controller)) {
 				claimClipboardImages(event, files => { draft.add(files); refresh(); });

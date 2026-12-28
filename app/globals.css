@@ -1484,3 +1484,19 @@ header.lh-wco-gutter div:has(> [data-testid="recording-sign"]) {
 	.lh-source-highlight,
 	.lh-focus-flash { animation-timing-function: step-end; }
 }
+
+/* Mobile & Android safe-area + touch affordances */
+html,
+body {
+	overscroll-behavior-y: contain;
+	padding-top: env(safe-area-inset-top, 0px);
+	padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (hover: none) {
+	.lh-transcript-action-rail,
+	[data-testid="session-rows"] button[aria-haspopup],
+	.group-hover\:opacity-100 {
+		opacity: 1 !important;
+	}
+}

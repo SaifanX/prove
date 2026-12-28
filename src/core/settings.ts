@@ -560,11 +560,20 @@ export interface CompactionSettings {
  *  extraction absent = on; off = no trigger, no ring, manual extract refused. */
 export type RecordsSettings = Record<string, { extraction?: boolean }>;
 
+export const COMPANION_DEFAULT_PORT = 3456;
+
+export interface CompanionSettings {
+	enabled?: boolean;
+	port?: number;
+	publicUrl?: string;
+}
+
 /** THE record. Every section optional (delta); unknown top-level keys are
  *  preserved verbatim by the sanitizer (forward-compat with newer records). */
 export interface UserSettings {
 	version: number;
 	general?: GeneralSettings;
+	companion?: CompanionSettings;
 	dictation?: DictationSettings;
 	/** Explicit app-wide opt-in; absent/invalid is off, including older records. */
 	claudeCode?: { enabled?: boolean };
@@ -591,6 +600,7 @@ export interface FactorySettings {
 	version: number;
 	agent: Required<Pick<AgentSettings, "workerRequestConcurrency">>;
 	general: Required<GeneralSettings>;
+	companion: Required<CompanionSettings>;
 	dictation: Required<DictationSettings>;
 	appearance: {
 		theme: string;
@@ -619,6 +629,7 @@ export const FACTORY_SETTINGS: FactorySettings = {
 	version: CURRENT_SETTINGS_VERSION,
 	agent: { workerRequestConcurrency: 8 },
 	general: { autoUpdate: true },
+	companion: { enabled: false, port: COMPANION_DEFAULT_PORT, publicUrl: "" },
 	dictation: { engine: "deepgram", language: "en", customBaseUrl: "", customModel: "", groqModel: "whisper-large-v3-turbo" },
 	appearance: {
 		theme: "default",
@@ -963,6 +974,20 @@ function sanitizeCompaction(raw: Record<string, unknown>): CompactionSettings {
 	return out;
 }
 
+function sanitizeCompanion(raw: Record<string, unknown>): CompanionSettings {
+	const out: CompanionSettings = {};
+	const enabled = boolOrDrop(raw.enabled);
+	if (enabled !== undefined) out.enabled = enabled;
+	if (typeof raw.port === "number" && Number.isInteger(raw.port) && raw.port >= 1024 && raw.port <= 65535) {
+		out.port = raw.port;
+	}
+	if (typeof raw.publicUrl === "string") {
+		const trimmed = raw.publicUrl.trim();
+		out.publicUrl = trimmed ? normalizeBaseUrl(trimmed) : "";
+	}
+	return out;
+}
+
 /**
  * Coerce arbitrary JSON (disk file, network body) into a valid delta record:
  * known fields validated strictly (invalid ones drop/clamp per module doc),
@@ -977,6 +1002,9 @@ export function sanitizeUserSettings(raw: unknown): UserSettings | null {
 	};
 	if (r.general !== null && typeof r.general === "object" && !Array.isArray(r.general)) {
 		out.general = sanitizeGeneral(r.general as Record<string, unknown>);
+	}
+	if (r.companion !== null && typeof r.companion === "object" && !Array.isArray(r.companion)) {
+		out.companion = sanitizeCompanion(r.companion as Record<string, unknown>);
 	}
 	if (r.dictation !== undefined) {
 		const raw = r.dictation;
