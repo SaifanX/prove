@@ -7,6 +7,7 @@ export interface AiTurnInput {
 	imageBase64?: string;
 	imageMime?: string;
 	onToken?: (visibleTextSoFar: string) => void;
+	signal?: { aborted: boolean; onAbort?: () => void };
 }
 
 export interface ExtractedNodeCandidate {
@@ -86,11 +87,22 @@ function postSse(
 	extractDelta: (json: Record<string, unknown>) => string,
 	extractNonStream: (json: Record<string, unknown>) => string,
 	onToken?: (visibleTextSoFar: string) => void,
+	signal?: { aborted: boolean; onAbort?: () => void },
 ): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const xhr = new XMLHttpRequest();
 		xhr.open("POST", url);
 		for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+		if (signal) {
+			signal.onAbort = () => {
+				try { xhr.abort(); } catch { /* ignore */ }
+				reject(new Error("Stopped."));
+			};
+			if (signal.aborted) {
+				reject(new Error("Stopped."));
+				return;
+			}
+		}
 
 		let seen = 0;
 		let lineBuffer = "";
@@ -186,6 +198,7 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 			extract,
 			extract,
 			input.onToken,
+			input.signal,
 		);
 		return parseStructuredOutput(reply);
 	}
@@ -225,6 +238,7 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 				return content?.filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n") ?? "";
 			},
 			input.onToken,
+			input.signal,
 		);
 		return parseStructuredOutput(reply);
 	}
@@ -270,6 +284,7 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 			return choices?.[0]?.message?.content ?? "";
 		},
 		input.onToken,
+		input.signal,
 	);
 	return parseStructuredOutput(reply);
 }

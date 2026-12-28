@@ -47,6 +47,7 @@
     ".next",
     "android",
     "mobile-shell",
-    "mobile-app"
+    "mobile-app",
+    "convex"
   ]
 }

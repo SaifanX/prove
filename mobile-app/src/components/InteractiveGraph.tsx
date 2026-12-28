@@ -6,8 +6,9 @@ import { useTheme } from "../theme/themes";
 import type { SyncGraphChain, SyncGraphNode } from "../types";
 
 /**
- * Interactive touch Pan + Zoom SVG Knowledge Graph shared across Home and GraphScreen.
- * Supports unlimited nodes arranged in spiral rings + drag panning + +/-/reset zoom.
+ * Interactive touch Pan + Pinch-Zoom SVG Knowledge Graph.
+ * - PanResponder is created ONCE (reads pan/zoom via refs — zero thrashing).
+ * - Every node has an invisible 22px hit target circle for easy thumb taps.
  */
 export const InteractiveGraph = React.memo(function InteractiveGraph({
 	nodes,
@@ -23,56 +24,58 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 	height?: number | "100%";
 }) {
 	const { theme } = useTheme();
-	const [pan, setPan] = useState({ x: 0, y: 0 });
-	const [zoom, setZoom] = useState(1);
+	const [view, setView] = useState({ x: 0, y: 0, zoom: 1 });
+	const viewRef = useRef(view);
+	viewRef.current = view;
+
 	const panStart = useRef({ x: 0, y: 0 });
 	const pinchStart = useRef<{ dist: number; zoom: number } | null>(null);
 
-	const panResponder = useMemo(
-		() =>
-			PanResponder.create({
-				onStartShouldSetPanResponder: () => false,
-				onMoveShouldSetPanResponder: (evt, g) =>
-					evt.nativeEvent.touches.length >= 2 || Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
-				onPanResponderGrant: (evt) => {
-					panStart.current = { ...pan };
-					const touches = evt.nativeEvent.touches;
-					if (touches.length >= 2) {
-						const dx = touches[0]!.pageX - touches[1]!.pageX;
-						const dy = touches[0]!.pageY - touches[1]!.pageY;
-						pinchStart.current = { dist: Math.hypot(dx, dy) || 1, zoom };
-					} else {
-						pinchStart.current = null;
-					}
-				},
-				onPanResponderMove: (evt, g) => {
-					const touches = evt.nativeEvent.touches;
-					if (touches.length >= 2) {
-						const dx = touches[0]!.pageX - touches[1]!.pageX;
-						const dy = touches[0]!.pageY - touches[1]!.pageY;
-						const dist = Math.hypot(dx, dy) || 1;
-						if (!pinchStart.current) {
-							pinchStart.current = { dist, zoom };
-							return;
-						}
-						const nextZoom = Math.min(3.5, Math.max(0.4, (pinchStart.current.zoom * dist) / pinchStart.current.dist));
-						setZoom(nextZoom);
+	// Created ONCE — never recreated on every drag pixel!
+	const panResponder = useRef(
+		PanResponder.create({
+			onStartShouldSetPanResponder: () => false,
+			onMoveShouldSetPanResponder: (evt, g) =>
+				evt.nativeEvent.touches.length >= 2 || Math.abs(g.dx) > 5 || Math.abs(g.dy) > 5,
+			onPanResponderGrant: (evt) => {
+				panStart.current = { x: viewRef.current.x, y: viewRef.current.y };
+				const touches = evt.nativeEvent.touches;
+				if (touches.length >= 2) {
+					const dx = touches[0]!.pageX - touches[1]!.pageX;
+					const dy = touches[0]!.pageY - touches[1]!.pageY;
+					pinchStart.current = { dist: Math.hypot(dx, dy) || 1, zoom: viewRef.current.zoom };
+				} else {
+					pinchStart.current = null;
+				}
+			},
+			onPanResponderMove: (evt, g) => {
+				const touches = evt.nativeEvent.touches;
+				if (touches.length >= 2) {
+					const dx = touches[0]!.pageX - touches[1]!.pageX;
+					const dy = touches[0]!.pageY - touches[1]!.pageY;
+					const dist = Math.hypot(dx, dy) || 1;
+					if (!pinchStart.current) {
+						pinchStart.current = { dist, zoom: viewRef.current.zoom };
 						return;
 					}
-					pinchStart.current = null;
-					setPan({
-						x: panStart.current.x + g.dx / zoom,
-						y: panStart.current.y + g.dy / zoom,
-					});
-				},
-				onPanResponderRelease: () => {
-					pinchStart.current = null;
-				},
-			}),
-		[pan, zoom],
-	);
+					const nextZoom = Math.min(3.5, Math.max(0.4, (pinchStart.current.zoom * dist) / pinchStart.current.dist));
+					setView((prev) => ({ ...prev, zoom: nextZoom }));
+					return;
+				}
+				pinchStart.current = null;
+				const z = viewRef.current.zoom;
+				setView((prev) => ({
+					...prev,
+					x: panStart.current.x + g.dx / z,
+					y: panStart.current.y + g.dy / z,
+				}));
+			},
+			onPanResponderRelease: () => {
+				pinchStart.current = null;
+			},
+		}),
+	).current;
 
-	// Golden-angle spiral layout scales cleanly from 5 to 200+ nodes without overlap
 	const coords = useMemo(() => {
 		const map = new Map<string, { x: number; y: number }>();
 		const cx = 180;
@@ -83,20 +86,18 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 				map.set(n.id, { x: cx, y: cy });
 				return;
 			}
-			const radius = 38 * Math.sqrt(idx);
+			const radius = 42 * Math.sqrt(idx);
 			const angle = idx * golden;
-			map.set(n.id, {
-				x: cx + Math.cos(angle) * radius,
-				y: cy + Math.sin(angle) * radius,
-			});
+			map.set(n.id, { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius });
 		});
 		return map;
 	}, [nodes]);
 
-	const vbW = 360 / zoom;
-	const vbH = 400 / zoom;
-	const vbX = 180 - vbW / 2 - pan.x;
-	const vbY = 200 - vbH / 2 - pan.y;
+	const vbW = 360 / view.zoom;
+	const vbH = 400 / view.zoom;
+	const vbX = 180 - vbW / 2 - view.x;
+	const vbY = 200 - vbH / 2 - view.y;
+	const inv = 1 / Math.sqrt(view.zoom);
 
 	return (
 		<View style={[styles.wrap, height === "100%" ? { flex: 1 } : { height }]} {...panResponder.panHandlers}>
@@ -116,7 +117,7 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 									x2={to.x}
 									y2={to.y}
 									stroke={theme.border}
-									strokeWidth={1.1 / Math.sqrt(zoom)}
+									strokeWidth={1.2 * inv}
 								/>
 							);
 						});
@@ -125,48 +126,41 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 						const pt = coords.get(n.id)!;
 						const active = selectedId === n.id;
 						return (
-							<React.Fragment key={n.id}>
+							<G key={n.id} onPress={() => onSelectNode?.(n)}>
+								{/* Invisible 22px thumb-friendly hit target */}
+								<Circle cx={pt.x} cy={pt.y} r={22 * inv} fill="transparent" />
 								<Circle
 									cx={pt.x}
 									cy={pt.y}
-									r={(active ? 9 : 6.5) / Math.sqrt(zoom)}
+									r={(active ? 9 : 6.5) * inv}
 									fill={active ? theme.primaryBg : theme.textMuted}
-									onPress={() => onSelectNode?.(n)}
 								/>
 								<SvgText
 									x={pt.x}
-									y={pt.y + 17 / Math.sqrt(zoom)}
-									fontSize={9 / Math.sqrt(zoom)}
+									y={pt.y + 18 * inv}
+									fontSize={9.5 * inv}
 									fill={active ? theme.text : theme.textMuted}
 									textAnchor="middle"
 								>
 									{n.name.slice(0, 16)}
 								</SvgText>
-							</React.Fragment>
+							</G>
 						);
 					})}
 				</G>
 			</Svg>
 
-			{/* Compact Zoom Controls */}
 			<View style={[styles.controls, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
-				<Pressable onPress={() => setZoom((z) => Math.min(3.5, z * 1.3))} style={styles.ctrlBtn} hitSlop={6}>
+				<Pressable onPress={() => setView((v) => ({ ...v, zoom: Math.min(3.5, v.zoom * 1.3) }))} style={styles.ctrlBtn} hitSlop={6}>
 					<Plus color={theme.text} size={13} />
 				</Pressable>
-				<Pressable onPress={() => setZoom((z) => Math.max(0.4, z / 1.3))} style={styles.ctrlBtn} hitSlop={6}>
+				<Pressable onPress={() => setView((v) => ({ ...v, zoom: Math.max(0.4, v.zoom / 1.3) }))} style={styles.ctrlBtn} hitSlop={6}>
 					<Minus color={theme.text} size={13} />
 				</Pressable>
-				<Pressable
-					onPress={() => {
-						setPan({ x: 0, y: 0 });
-						setZoom(1);
-					}}
-					style={styles.ctrlBtn}
-					hitSlop={6}
-				>
+				<Pressable onPress={() => setView({ x: 0, y: 0, zoom: 1 })} style={styles.ctrlBtn} hitSlop={6}>
 					<RotateCcw color={theme.textMuted} size={12} />
 				</Pressable>
-				<Text style={[styles.zoomText, { color: theme.textMuted }]}>{Math.round(zoom * 100)}%</Text>
+				<Text style={[styles.zoomText, { color: theme.textMuted }]}>{Math.round(view.zoom * 100)}%</Text>
 			</View>
 		</View>
 	);

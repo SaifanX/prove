@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useRef, useState } from "react";
-import { Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../theme/themes";
 
 export interface ConfirmOptions {
@@ -46,6 +47,7 @@ const DialogContext = createContext<DialogContextValue>({
 
 export function DialogProvider({ children }: { children: React.ReactNode }) {
 	const { theme } = useTheme();
+	const insets = useSafeAreaInsets();
 	const [confirmState, setConfirmState] = useState<(ConfirmOptions & { resolve: (ok: boolean) => void }) | null>(null);
 	const [promptState, setPromptState] = useState<(PromptOptions & { resolve: (v: string | null) => void }) | null>(null);
 	const [promptValue, setPromptValue] = useState("");
@@ -130,7 +132,8 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
 
 			{/* Custom Input / Rename Dialog */}
 			<Modal visible={Boolean(promptState)} transparent animationType="fade" onRequestClose={() => closePrompt(null)}>
-				<Pressable style={styles.backdrop} onPress={() => closePrompt(null)}>
+				<KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+					<Pressable style={styles.backdrop} onPress={() => closePrompt(null)}>
 					<Pressable
 						style={[styles.dialog, { backgroundColor: theme.surface, borderColor: theme.border }]}
 						onPress={(e) => e.stopPropagation()}
@@ -163,6 +166,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
 						</View>
 					</Pressable>
 				</Pressable>
+				</KeyboardAvoidingView>
 			</Modal>
 
 			{/* Custom Bottom Action Sheet (replaces long-press Alert) */}
@@ -205,7 +209,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
 
 			{/* Non-blocking Toast Pill */}
 			{toastState && (
-				<View pointerEvents="none" style={styles.toastWrap}>
+				<View pointerEvents="none" style={[styles.toastWrap, { top: Math.max(12, insets.top + 8) }]}>
 					<View
 						style={[
 							styles.toast,
@@ -248,7 +252,7 @@ const styles = StyleSheet.create({
 	sheetSub: { fontSize: 12, marginTop: 2 },
 	sheetItem: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 12 },
 	sheetItemText: { fontSize: 14, fontWeight: "500" },
-	toastWrap: { position: "absolute", top: 54, left: 16, right: 16, alignItems: "center" },
+	toastWrap: { position: "absolute", left: 16, right: 16, alignItems: "center" },
 	toast: { borderWidth: 1, borderRadius: 99, paddingHorizontal: 16, paddingVertical: 9, shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 10, elevation: 6 },
 	toastText: { fontSize: 12, fontWeight: "500" },
 });

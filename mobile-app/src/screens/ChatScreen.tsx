@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-	ActivityIndicator,
 	FlatList,
 	Image,
 	KeyboardAvoidingView,
@@ -10,9 +9,11 @@ import {
 	Text,
 	TextInput,
 	View,
+	type NativeScrollEvent,
+	type NativeSyntheticEvent,
 } from "react-native";
 import * as ImagePicker from "expo-image-picker";
-import { ArrowUp, ImagePlus, X } from "lucide-react-native";
+import { ArrowUp, ImagePlus, Layers, Square, X } from "lucide-react-native";
 import { addMessage, createChat, getChatWithMessages, makeId, renameChat, saveFlashcard, upsertGraphNode } from "../db/store";
 import { callAiProvider } from "../ai/providers";
 import { loadProviderConfig } from "../lib/secure-config";
@@ -23,12 +24,14 @@ import type { StructuredQuestion, SyncChat, SyncMessage } from "../types";
 
 const CONFIDENCE_STOPS = [0, 25, 50, 75, 100] as const;
 
-function QuestionCard({
+const QuestionCard = React.memo(function QuestionCard({
 	q,
+	alreadyAnswered,
 	onSubmitAnswer,
 	disabled,
 }: {
 	q: StructuredQuestion;
+	alreadyAnswered: boolean;
 	onSubmitAnswer: (summary: string, thinking?: string, confidence?: number) => void;
 	disabled: boolean;
 }) {
@@ -37,13 +40,14 @@ function QuestionCard({
 	const [dontKnow, setDontKnow] = useState(false);
 	const [confidence, setConfidence] = useState<number>(50);
 	const [thinking, setThinking] = useState("");
-	const [submitted, setSubmitted] = useState(false);
+	const [localSubmitted, setLocalSubmitted] = useState(false);
+	const submitted = alreadyAnswered || localSubmitted;
 
 	const canSubmit = !disabled && !submitted && (dontKnow || picked !== null || (!q.options?.length && thinking.trim().length > 0));
 
 	const handleSubmit = () => {
 		if (!canSubmit) return;
-		setSubmitted(true);
+		setLocalSubmitted(true);
 		const chosen = dontKnow
 			? "I don't know"
 			: picked !== null && q.options?.[picked]
@@ -55,7 +59,9 @@ function QuestionCard({
 
 	return (
 		<View style={[styles.qCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-			<Text style={[styles.qLabel, { color: theme.textMuted }]}>{q.type.toUpperCase()}</Text>
+			<Text style={[styles.qLabel, { color: theme.textMuted }]}>
+				{q.type.toUpperCase()}{submitted ? " · ANSWERED" : ""}
+			</Text>
 			<Text style={[styles.qText, { color: theme.text }]}>{q.question}</Text>
 
 			{q.options?.map((opt, idx) => {
@@ -84,9 +90,8 @@ function QuestionCard({
 				);
 			})}
 
-			{q.options && q.options.length > 0 && (
+			{!submitted && q.options && q.options.length > 0 && (
 				<Pressable
-					disabled={submitted}
 					onPress={() => {
 						setDontKnow((v) => !v);
 						setPicked(null);
@@ -106,8 +111,7 @@ function QuestionCard({
 				</Pressable>
 			)}
 
-			{/* Confidence Stops */}
-			{!dontKnow && q.options && q.options.length > 0 && (
+			{!submitted && !dontKnow && q.options && q.options.length > 0 && (
 				<View style={styles.confWrap}>
 					<Text style={[styles.confLabel, { color: theme.textMuted }]}>CONFIDENCE · {confidence}%</Text>
 					<View style={styles.confRow}>
@@ -116,7 +120,6 @@ function QuestionCard({
 							return (
 								<Pressable
 									key={stop}
-									disabled={submitted}
 									onPress={() => setConfidence(stop)}
 									style={[
 										styles.confStop,
@@ -136,31 +139,26 @@ function QuestionCard({
 				</View>
 			)}
 
-			{/* Your thinking */}
 			{!submitted && (
-				<TextInput
-					value={thinking}
-					onChangeText={setThinking}
-					placeholder={q.options?.length ? "Your thinking (why this answer?)…" : "Type your answer & reasoning…"}
-					placeholderTextColor={theme.textMuted}
-					multiline
-					style={[styles.thinkingInput, { backgroundColor: theme.background, borderColor: theme.hairline, color: theme.text }]}
-				/>
-			)}
-
-			{!submitted && (
-				<Pressable
-					disabled={!canSubmit}
-					onPress={handleSubmit}
-					style={[
-						styles.submitBtn,
-						{ backgroundColor: canSubmit ? theme.primaryBg : theme.hairline },
-					]}
-				>
-					<Text style={{ color: canSubmit ? theme.primaryFg : theme.textMuted, fontSize: 13, fontWeight: "600" }}>
-						Submit answer
-					</Text>
-				</Pressable>
+				<>
+					<TextInput
+						value={thinking}
+						onChangeText={setThinking}
+						placeholder={q.options?.length ? "Your thinking (why this answer?)…" : "Type your answer & reasoning…"}
+						placeholderTextColor={theme.textMuted}
+						multiline
+						style={[styles.thinkingInput, { backgroundColor: theme.background, borderColor: theme.hairline, color: theme.text }]}
+					/>
+					<Pressable
+						disabled={!canSubmit}
+						onPress={handleSubmit}
+						style={[styles.submitBtn, { backgroundColor: canSubmit ? theme.primaryBg : theme.hairline }]}
+					>
+						<Text style={{ color: canSubmit ? theme.primaryFg : theme.textMuted, fontSize: 13, fontWeight: "600" }}>
+							Submit answer
+						</Text>
+					</Pressable>
+				</>
 			)}
 
 			{submitted && q.explanation ? (
@@ -171,7 +169,65 @@ function QuestionCard({
 			) : null}
 		</View>
 	);
-}
+});
+
+const MessageRow = React.memo(function MessageRow({
+	item,
+	alreadyAnswered,
+	sending,
+	onSubmitAnswer,
+	onMakeFlashcard,
+}: {
+	item: SyncMessage;
+	alreadyAnswered: boolean;
+	sending: boolean;
+	onSubmitAnswer: (summary: string, thinking?: string, confidence?: number) => void;
+	onMakeFlashcard: (item: SyncMessage) => void;
+}) {
+	const { theme } = useTheme();
+	const parsedQ = useMemo<StructuredQuestion | null>(() => {
+		if (!item.questionJson) return null;
+		try {
+			return JSON.parse(item.questionJson) as StructuredQuestion;
+		} catch {
+			return null;
+		}
+	}, [item.questionJson]);
+
+	if (item.role === "user") {
+		return (
+			<View style={[styles.userBubble, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+				<Text style={[styles.userText, { color: theme.text }]}>{item.text}</Text>
+				{item.thinking ? (
+					<Text style={[styles.userThinking, { color: theme.textMuted }]}>
+						Thinking: {item.thinking}
+						{typeof item.confidence === "number" ? ` · ${item.confidence}%` : ""}
+					</Text>
+				) : null}
+			</View>
+		);
+	}
+
+	return (
+		<View style={styles.assistantBlock}>
+			<MarkdownText content={item.text} />
+			{parsedQ && (
+				<QuestionCard
+					q={parsedQ}
+					alreadyAnswered={alreadyAnswered}
+					disabled={sending}
+					onSubmitAnswer={onSubmitAnswer}
+				/>
+			)}
+			<View style={styles.actionBar}>
+				<Pressable onPress={() => onMakeFlashcard(item)} style={[styles.actionBtn, { borderColor: theme.hairline }]} hitSlop={6}>
+					<Layers color={theme.textMuted} size={12} />
+					<Text style={[styles.actionText, { color: theme.textMuted }]}>Make Flashcard</Text>
+				</Pressable>
+			</View>
+		</View>
+	);
+});
 
 export function ChatScreen({
 	chatId,
@@ -191,13 +247,10 @@ export function ChatScreen({
 	const [sending, setSending] = useState(false);
 	const [streamingText, setStreamingText] = useState("");
 	const [image, setImage] = useState<{ uri: string; base64: string; mime: string } | null>(null);
-	const listRef = useRef<FlatList<SyncMessage> | null>(null);
 
-	useEffect(() => {
-		if (streamingText) {
-			listRef.current?.scrollToEnd({ animated: false });
-		}
-	}, [streamingText]);
+	const listRef = useRef<FlatList<SyncMessage> | null>(null);
+	const isNearBottomRef = useRef(true);
+	const abortSignalRef = useRef<{ aborted: boolean; onAbort?: () => void } | null>(null);
 
 	useEffect(() => {
 		if (!chatId) {
@@ -214,7 +267,19 @@ export function ChatScreen({
 		void getChatWithMessages(chatId).then(setChat);
 	}, [chatId, draftKind]);
 
-	const openAttachMenu = () => {
+	const handleScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+		const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
+		isNearBottomRef.current = layoutMeasurement.height + contentOffset.y >= contentSize.height - 80;
+	}, []);
+
+	// Only auto-scroll when the user hasn't manually scrolled up
+	useEffect(() => {
+		if (streamingText && isNearBottomRef.current) {
+			listRef.current?.scrollToEnd({ animated: false });
+		}
+	}, [streamingText]);
+
+	const openAttachMenu = useCallback(() => {
 		dialog.actionSheet({
 			title: "Attach photo",
 			actions: [
@@ -254,16 +319,30 @@ export function ChatScreen({
 				},
 			],
 		});
+	}, [dialog]);
+
+	const handleStop = () => {
+		if (abortSignalRef.current) {
+			abortSignalRef.current.aborted = true;
+			abortSignalRef.current.onAbort?.();
+			abortSignalRef.current = null;
+		}
+		setSending(false);
+		setStreamingText("");
 	};
 
-	const sendTurn = async (textToSend: string, thinking?: string, confidence?: number) => {
+	const sendTurn = useCallback(async (textToSend: string, thinking?: string, confidence?: number) => {
 		if (!chat || sending) return;
 		setSending(true);
+		setStreamingText("");
+		isNearBottomRef.current = true;
 		const attached = image;
 		setImage(null);
 
+		const signal: { aborted: boolean; onAbort?: () => void } = { aborted: false };
+		abortSignalRef.current = signal;
+
 		try {
-			// Lazily create the SQLite chat ONLY when the first message is sent!
 			let active = chat;
 			if (active.id === "__draft__") {
 				const initialTitle = textToSend ? textToSend.slice(0, 42).trim() : (active.kind === "practice" ? "Practice Session" : "New Lesson");
@@ -292,7 +371,6 @@ export function ChatScreen({
 				? `${textToSend}\nThinking: ${thinking}${typeof confidence === "number" ? ` (Confidence: ${confidence}%)` : ""}`
 				: textToSend || "Help me understand this image.";
 
-			setStreamingText("");
 			const reply = await callAiProvider(cfg, {
 				kind: active.kind,
 				history: active.messages,
@@ -300,8 +378,8 @@ export function ChatScreen({
 				imageBase64: attached?.base64,
 				imageMime: attached?.mime,
 				onToken: (partial) => setStreamingText(partial),
+				signal,
 			});
-			setStreamingText("");
 
 			const aiMsg = await addMessage(active.id, {
 				role: "assistant",
@@ -310,7 +388,6 @@ export function ChatScreen({
 			});
 			setChat((prev) => (prev ? { ...prev, messages: [...prev.messages, aiMsg] } : prev));
 
-			// Automatically persist any extracted concepts into the local Knowledge Graph
 			if (reply.extractedNodes.length > 0) {
 				for (const cand of reply.extractedNodes) {
 					await upsertGraphNode({ name: cand.name, statement: cand.statement, sessionId: active.id });
@@ -320,90 +397,70 @@ export function ChatScreen({
 			}
 		} catch (err) {
 			const message = err instanceof Error ? err.message : "Could not reach AI provider.";
-			dialog.toast(`${message} (saved locally)`, "error");
+			if (message !== "Stopped.") {
+				dialog.toast(`${message} (saved locally)`, "error");
+			} else {
+				dialog.toast("Generation stopped");
+			}
 		} finally {
+			abortSignalRef.current = null;
 			setStreamingText("");
 			setSending(false);
 		}
-	};
+	}, [chat, sending, image, onCreated, onTitleChange, dialog]);
 
-	const handleSendComposer = () => {
-		const text = input.trim();
-		if ((!text && !image) || sending) return;
-		setInput("");
-		void sendTurn(text);
-	};
+	const handleMakeFlashcard = useCallback(async (item: SyncMessage) => {
+		const front = await dialog.prompt({
+			title: "Flashcard question (front)",
+			initialValue: chat?.title ? `About ${chat.title}:` : "",
+			placeholder: "Question prompt…",
+			confirmLabel: "Save Card",
+		});
+		if (!front?.trim()) return;
+		const now = new Date().toISOString();
+		await saveFlashcard({
+			id: makeId("fc"),
+			deck: chat?.title || "General",
+			front: front.trim(),
+			back: item.text.slice(0, 600),
+			dueAt: now,
+			intervalDays: 0,
+			ease: 2.5,
+			reps: 0,
+			lapses: 0,
+			updatedAt: now,
+		});
+		onTitleChange?.();
+		dialog.toast("Saved to Flashcards", "success");
+	}, [chat?.title, dialog, onTitleChange]);
 
-	const renderMessage = ({ item }: { item: SyncMessage }) => {
-		let parsedQ: StructuredQuestion | null = null;
-		if (item.questionJson) {
-			try {
-				parsedQ = JSON.parse(item.questionJson) as StructuredQuestion;
-			} catch {
-				parsedQ = null;
+	// Derive answered state from transcript so recycling/tab switches NEVER wipe QuestionCard state!
+	const answeredIds = useMemo(() => {
+		const set = new Set<string>();
+		const list = chat?.messages ?? [];
+		for (let i = 0; i < list.length; i++) {
+			const m = list[i]!;
+			if (m.questionJson && i < list.length - 1) {
+				if (list.slice(i + 1).some((later) => later.role === "user")) {
+					set.add(m.id);
+				}
 			}
 		}
-		if (item.role === "user") {
-			return (
-				<View style={[styles.userBubble, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
-					<Text style={[styles.userText, { color: theme.text }]}>{item.text}</Text>
-					{item.thinking ? (
-						<Text style={[styles.userThinking, { color: theme.textMuted }]}>
-							Thinking: {item.thinking}
-							{typeof item.confidence === "number" ? ` · ${item.confidence}%` : ""}
-						</Text>
-					) : undefined}
-				</View>
-			);
-		}
-		return (
-			<Pressable
-				onLongPress={() => {
-					dialog.actionSheet({
-						title: "Tutor message",
-						actions: [
-							{
-								label: "Make Flashcard from this",
-								onPress: async () => {
-									const front = await dialog.prompt({
-										title: "Flashcard question (front)",
-										initialValue: chat?.title ? `About ${chat.title}:` : "",
-										placeholder: "Question prompt…",
-										confirmLabel: "Save Card",
-									});
-									if (!front?.trim()) return;
-									const now = new Date().toISOString();
-									await saveFlashcard({
-										id: makeId("fc"),
-										deck: chat?.title || "General",
-										front: front.trim(),
-										back: item.text.slice(0, 600),
-										dueAt: now,
-										intervalDays: 0,
-										ease: 2.5,
-										reps: 0,
-										lapses: 0,
-										updatedAt: now,
-									});
-									dialog.toast("Saved to Flashcards", "success");
-								},
-							},
-						],
-					});
-				}}
-				style={styles.assistantBlock}
-			>
-				<MarkdownText content={item.text} />
-				{parsedQ && (
-					<QuestionCard
-						q={parsedQ}
-						disabled={sending}
-						onSubmitAnswer={(summary, thinking, conf) => void sendTurn(summary, thinking, conf)}
-					/>
-				)}
-			</Pressable>
-		);
-	};
+		return set;
+	}, [chat?.messages]);
+
+	const renderItem = useCallback(
+		({ item }: { item: SyncMessage }) => (
+			<MessageRow
+				item={item}
+				alreadyAnswered={answeredIds.has(item.id)}
+				sending={sending}
+				onSubmitAnswer={(summary, thinking, conf) => void sendTurn(summary, thinking, conf)}
+				onMakeFlashcard={(m) => void handleMakeFlashcard(m)}
+			/>
+		),
+		[answeredIds, sending, sendTurn, handleMakeFlashcard],
+	);
 
 	return (
 		<KeyboardAvoidingView style={[styles.root, { backgroundColor: theme.background }]} behavior={Platform.OS === "ios" ? "padding" : undefined}>
@@ -411,11 +468,10 @@ export function ChatScreen({
 				ref={listRef}
 				data={chat?.messages ?? []}
 				keyExtractor={(m) => m.id}
-				renderItem={renderMessage}
+				renderItem={renderItem}
 				contentContainerStyle={styles.list}
-				onContentSizeChange={() => {
-					if (sending) listRef.current?.scrollToEnd({ animated: false });
-				}}
+				onScroll={handleScroll}
+				scrollEventThrottle={64}
 				ListFooterComponent={
 					sending ? (
 						<View style={styles.assistantBlock}>
@@ -456,20 +512,27 @@ export function ChatScreen({
 						<Pressable onPress={openAttachMenu} style={styles.attachBtn} hitSlop={8}>
 							<ImagePlus color={theme.textMuted} size={18} />
 						</Pressable>
-						<Pressable
-							onPress={handleSendComposer}
-							disabled={sending || (!input.trim() && !image)}
-							style={[
-								styles.sendBtn,
-								{ backgroundColor: input.trim() || image ? theme.primaryBg : theme.hairline },
-							]}
-						>
-							{sending ? (
-								<ActivityIndicator color={theme.primaryFg} size="small" />
-							) : (
+						{sending ? (
+							<Pressable onPress={handleStop} style={[styles.sendBtn, { backgroundColor: theme.error }]}>
+								<Square color="#ffffff" size={12} fill="#ffffff" />
+							</Pressable>
+						) : (
+							<Pressable
+								onPress={() => {
+									const text = input.trim();
+									if (!text && !image) return;
+									setInput("");
+									void sendTurn(text);
+								}}
+								disabled={!input.trim() && !image}
+								style={[
+									styles.sendBtn,
+									{ backgroundColor: input.trim() || image ? theme.primaryBg : theme.hairline },
+								]}
+							>
 								<ArrowUp color={input.trim() || image ? theme.primaryFg : theme.textMuted} size={16} />
-							)}
-						</Pressable>
+							</Pressable>
+						)}
 					</View>
 				</View>
 			</View>
@@ -485,6 +548,9 @@ const styles = StyleSheet.create({
 	userText: { fontSize: 15, lineHeight: 21 },
 	userThinking: { fontSize: 12, fontStyle: "italic" },
 	assistantBlock: { alignSelf: "stretch", paddingVertical: 2 },
+	actionBar: { flexDirection: "row", marginTop: 8, gap: 8 },
+	actionBtn: { flexDirection: "row", alignItems: "center", gap: 5, borderWidth: 1, borderRadius: 7, paddingHorizontal: 8, paddingVertical: 4 },
+	actionText: { fontSize: 11, fontWeight: "500" },
 	qCard: { marginTop: 14, borderWidth: 1, borderRadius: 12, padding: 14, gap: 8 },
 	qLabel: { fontSize: 10, fontWeight: "700", letterSpacing: 1.2 },
 	qText: { fontSize: 15, fontWeight: "600", lineHeight: 22 },

@@ -1,4 +1,7 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
+import { ConvexAuthNextjsServerProvider } from "@/src/lib/convexAuth";
+import { AuthGate } from "@/components/auth-gate";
 import { JetBrains_Mono, Source_Sans_3 } from "next/font/google";
 import { connection } from "next/server";
 import "katex/dist/katex.min.css";
@@ -38,17 +41,23 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			<body className="min-h-dvh antialiased">
 			{/* The notification channel rides OUTSIDE everything: sidebar, dock,
 				 and pages all subscribe as the polls retire (push S3, 2026-10-02). */}
-			<ServerEventsProvider>
-				<PluginsProvider>
-					<AppearanceProvider initialAppearance={appearance} initialTheme={theme}>
-						<SidebarProvider>
-							<ActivityProvider>
-								<AppShell>{children}</AppShell>
-							</ActivityProvider>
-						</SidebarProvider>
-					</AppearanceProvider>
-				</PluginsProvider>
-			</ServerEventsProvider>
+			<Suspense>
+				<ConvexAuthNextjsServerProvider>
+					<AuthGate>
+						<ServerEventsProvider>
+							<PluginsProvider>
+								<AppearanceProvider initialAppearance={appearance} initialTheme={theme}>
+									<SidebarProvider>
+										<ActivityProvider>
+											<AppShell>{children}</AppShell>
+										</ActivityProvider>
+									</SidebarProvider>
+								</AppearanceProvider>
+							</PluginsProvider>
+						</ServerEventsProvider>
+					</AuthGate>
+				</ConvexAuthNextjsServerProvider>
+			</Suspense>
 			{/* Auto-update banner (Wave C): fixed card, Electron-only pushes. */}
 			<UpdateBanner />
 		</body>

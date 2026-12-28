@@ -1,51 +1,127 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import * as Notifications from "expo-notifications";
 import { Bell, Flame, Pause, Play, RotateCcw } from "lucide-react-native";
-import { getMeta, getStudyActivityDates, setMeta } from "../db/store";
+import { getMeta, getStudyActivityDates, logStudyEvent, setMeta } from "../db/store";
 import { useTheme } from "../theme/themes";
 import { useDialog } from "../components/DialogProvider";
+
+type TimerPreset = "sprint5" | "focus25" | "break5";
+
+const PRESET_SECONDS: Record<TimerPreset, number> = {
+	sprint5: 5 * 60,
+	focus25: 25 * 60,
+	break5: 5 * 60,
+};
 
 function dateKey(d: Date): string {
 	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-export function StudyScreen() {
+export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 	const { theme } = useTheme();
 	const dialog = useDialog();
 	const [dates, setDates] = useState<string[]>([]);
 	const [restDays, setRestDays] = useState<string[]>([]);
-	const [mode, setMode] = useState<"focus" | "break">("focus");
-	const [seconds, setSeconds] = useState(25 * 60);
-	const [running, setRunning] = useState(false);
+	const [preset, setPreset] = useState<TimerPreset>("focus25");
+	const [remainingSec, setRemainingSec] = useState(PRESET_SECONDS.focus25);
+	const [endAtMs, setEndAtMs] = useState<number | null>(null);
+	const notifIdRef = useRef<string | null>(null);
+	const running = endAtMs !== null;
 
-	useEffect(() => {
-		void (async () => {
-			setDates(await getStudyActivityDates());
-			const raw = await getMeta("rest_days");
-			if (raw) setRestDays(JSON.parse(raw) as string[]);
-		})();
+	const loadData = useCallback(async () => {
+		const [activity, restRaw, focusRaw] = await Promise.all([
+			getStudyActivityDates(),
+			getMeta("rest_days"),
+			getMeta("focus_dates"),
+		]);
+		let focusDates: string[] = [];
+		try { if (focusRaw) focusDates = JSON.parse(focusRaw) as string[]; } catch { /* ignore */ }
+		setDates([...activity, ...focusDates]);
+		if (restRaw) {
+			try { setRestDays(JSON.parse(restRaw) as string[]); } catch { /* ignore */ }
+		}
 	}, []);
 
 	useEffect(() => {
-		if (!running) return;
-		const id = setInterval(() => {
-			setSeconds((s) => {
-				if (s <= 1) {
-					setRunning(false);
-					const nextMode = mode === "focus" ? "break" : "focus";
-					setMode(nextMode);
-					dialog.toast(
-						mode === "focus" ? "Focus block complete — take a break" : "Break over — ready to focus",
-						"success",
-					);
-					return (nextMode === "focus" ? 25 : 5) * 60;
-				}
-				return s - 1;
+		void loadData();
+	}, [loadData]);
+
+	const cancelNotif = async () => {
+		if (notifIdRef.current) {
+			await Notifications.cancelScheduledNotificationAsync(notifIdRef.current).catch(() => {});
+			notifIdRef.current = null;
+		}
+	};
+
+	const logFocusSession = useCallback(async (finishedPreset: TimerPreset) => {
+		if (finishedPreset === "break5") {
+			dialog.toast("Break finished — ready to focus", "info");
+			return;
+		}
+		const nowIso = new Date().toISOString();
+		const raw = await getMeta("focus_dates");
+		let list: string[] = [];
+		try { if (raw) list = JSON.parse(raw) as string[]; } catch { /* ignore */ }
+		const next = [...list, nowIso].slice(-500);
+		await setMeta("focus_dates", JSON.stringify(next));
+		await logStudyEvent("focus");
+		await loadData();
+		onStudyChange?.();
+		dialog.toast("Focus block logged to your streak", "success");
+	}, [dialog, loadData, onStudyChange]);
+
+	// Wall-clock timer that stays accurate across screen lock and app switches
+	useEffect(() => {
+		if (!endAtMs) return;
+		const tick = () => {
+			const left = Math.ceil((endAtMs - Date.now()) / 1000);
+			if (left <= 0) {
+				setEndAtMs(null);
+				setRemainingSec(PRESET_SECONDS[preset]);
+				void logFocusSession(preset);
+			} else {
+				setRemainingSec(left);
+			}
+		};
+		tick();
+		const id = setInterval(tick, 500);
+		const sub = AppState.addEventListener("change", (state) => {
+			if (state === "active") tick();
+		});
+		return () => {
+			clearInterval(id);
+			sub.remove();
+		};
+	}, [endAtMs, preset, logFocusSession]);
+
+	const toggleTimer = async () => {
+		if (running) {
+			setRemainingSec(Math.max(0, Math.ceil((endAtMs! - Date.now()) / 1000)));
+			setEndAtMs(null);
+			await cancelNotif();
+			return;
+		}
+		const target = Date.now() + Math.max(1, remainingSec) * 1000;
+		setEndAtMs(target);
+		await cancelNotif();
+		try {
+			notifIdRef.current = await Notifications.scheduleNotificationAsync({
+				content: {
+					title: preset === "break5" ? "Break over" : "Focus block complete",
+					body: preset === "break5" ? "Ready for your next block." : "Logged to your LearnHarness streak.",
+				},
+				trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: new Date(target) },
 			});
-		}, 1000);
-		return () => clearInterval(id);
-	}, [running, mode, dialog]);
+		} catch { /* notification optional if permission denied */ }
+	};
+
+	const selectPreset = async (next: TimerPreset) => {
+		await cancelNotif();
+		setEndAtMs(null);
+		setPreset(next);
+		setRemainingSec(PRESET_SECONDS[next]);
+	};
 
 	const stats = useMemo(() => {
 		const counts = new Map<string, number>();
@@ -63,6 +139,11 @@ export function StudyScreen() {
 			const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
 			const k = dateKey(d);
 			cells.push({ key: k, count: counts.get(k) ?? 0, rest: restSet.has(k) });
+		}
+		// True 12 vertical columns × 7 days
+		const weeks: { key: string; count: number; rest: boolean }[][] = [];
+		for (let i = 0; i < cells.length; i += 7) {
+			weeks.push(cells.slice(i, i + 7));
 		}
 		let activeDays = 0;
 		let longest = 0;
@@ -84,7 +165,7 @@ export function StudyScreen() {
 			else break;
 		}
 		const todayKey = dateKey(today);
-		return { cells, streak, longest, activeDays, restToday: restSet.has(todayKey), todayKey };
+		return { weeks, streak, longest, activeDays, restToday: restSet.has(todayKey), todayKey };
 	}, [dates, restDays]);
 
 	const toggleRestToday = async () => {
@@ -93,13 +174,8 @@ export function StudyScreen() {
 			: [...restDays, stats.todayKey];
 		setRestDays(next);
 		await setMeta("rest_days", JSON.stringify(next));
+		onStudyChange?.();
 		dialog.toast(stats.restToday ? "Rest day removed" : "Rest day active — streak protected");
-	};
-
-	const switchMode = (next: "focus" | "break") => {
-		setRunning(false);
-		setMode(next);
-		setSeconds((next === "focus" ? 25 : 5) * 60);
 	};
 
 	const scheduleReminder = async () => {
@@ -108,13 +184,12 @@ export function StudyScreen() {
 			dialog.toast("Enable notifications in Android settings", "error");
 			return;
 		}
-		await Notifications.cancelAllScheduledNotificationsAsync();
 		await Notifications.scheduleNotificationAsync({
 			content: {
 				title: "LearnHarness Study Reminder",
 				body:
 					stats.streak > 1
-						? `Keep your ${stats.streak}-day streak alive with a quick session.`
+						? `Keep your ${stats.streak}-day streak alive with a quick 5m sprint.`
 						: "Time for a quick study session — flashcards work offline.",
 			},
 			trigger: { type: Notifications.SchedulableTriggerInputTypes.DAILY, hour: 19, minute: 0 },
@@ -122,7 +197,7 @@ export function StudyScreen() {
 		dialog.toast("Daily reminder set for 7:00 PM", "success");
 	};
 
-	const clock = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+	const clock = `${String(Math.floor(remainingSec / 60)).padStart(2, "0")}:${String(remainingSec % 60).padStart(2, "0")}`;
 
 	return (
 		<ScrollView style={[styles.root, { backgroundColor: theme.background }]} contentContainerStyle={{ padding: 14, gap: 12 }}>
@@ -154,43 +229,54 @@ export function StudyScreen() {
 						</Text>
 					</Pressable>
 				</View>
-				<View style={styles.grid}>
-					{stats.cells.map((c) => (
-						<View
-							key={c.key}
-							style={[
-								styles.cell,
-								{
-									backgroundColor:
-										c.count >= 3
-											? theme.primaryBg
-											: c.count >= 1
-												? theme.textMuted
-												: c.rest
-													? `${theme.warning}88`
-													: theme.surfaceAlt,
-								},
-							]}
-						/>
-					))}
-				</View>
+				{/* True 12 vertical columns × 7 days */}
+				<ScrollView horizontal showsHorizontalScrollIndicator={false}>
+					<View style={styles.weeksRow}>
+						{stats.weeks.map((week, wi) => (
+							<View key={wi} style={styles.weekCol}>
+								{week.map((c) => (
+									<View
+										key={c.key}
+										style={[
+											styles.cell,
+											{
+												backgroundColor:
+													c.count >= 3
+														? theme.primaryBg
+														: c.count >= 1
+															? theme.textMuted
+															: c.rest
+																? `${theme.warning}88`
+																: theme.surfaceAlt,
+											},
+										]}
+									/>
+								))}
+							</View>
+						))}
+					</View>
+				</ScrollView>
 			</View>
 
 			<View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
 				<View style={styles.rowBetween}>
 					<Text style={[styles.label, { color: theme.textMuted }]}>STUDY TIMER</Text>
 					<View style={{ flexDirection: "row", gap: 4 }}>
-						{(["focus", "break"] as const).map((m) => (
+						{([
+							["sprint5", "5m"],
+							["focus25", "25m"],
+							["break5", "Break"],
+						] as const).map(([m, label]) => (
 							<Pressable
 								key={m}
-								onPress={() => switchMode(m)}
+								onPress={() => void selectPreset(m)}
 								style={[
 									styles.modeChip,
-									mode === m && { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+									preset === m && { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
 								]}
 							>
-								<Text style={[styles.modeText, { color: mode === m ? theme.text : theme.textMuted }]}>
-									{m === "focus" ? "Focus 25m" : "Break 5m"}
+								<Text style={[styles.modeText, { color: preset === m ? theme.text : theme.textMuted }]}>
+									{label}
 								</Text>
 							</Pressable>
 						))}
@@ -198,16 +284,13 @@ export function StudyScreen() {
 				</View>
 				<Text style={[styles.clock, { color: theme.text }]}>{clock}</Text>
 				<View style={styles.timerRow}>
-					<Pressable style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]} onPress={() => setRunning((r) => !r)}>
+					<Pressable style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void toggleTimer()}>
 						{running ? <Pause color={theme.primaryFg} size={15} /> : <Play color={theme.primaryFg} size={15} />}
 						<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
 							{running ? "Pause" : "Start"}
 						</Text>
 					</Pressable>
-					<Pressable
-						style={[styles.resetBtn, { borderColor: theme.border }]}
-						onPress={() => switchMode(mode)}
-					>
+					<Pressable style={[styles.resetBtn, { borderColor: theme.border }]} onPress={() => void selectPreset(preset)}>
 						<RotateCcw color={theme.text} size={15} />
 					</Pressable>
 				</View>
@@ -237,9 +320,10 @@ const styles = StyleSheet.create({
 	label: { fontSize: 10, fontWeight: "600", letterSpacing: 1.1 },
 	restBtn: { borderWidth: 1, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 5 },
 	restText: { fontSize: 11, fontWeight: "500" },
-	grid: { flexDirection: "row", flexWrap: "wrap", gap: 4 },
-	cell: { width: 15, height: 15, borderRadius: 3 },
-	modeChip: { borderWidth: 1, borderColor: "transparent", borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4 },
+	weeksRow: { flexDirection: "row", gap: 5 },
+	weekCol: { flexDirection: "column", gap: 5 },
+	cell: { width: 14, height: 14, borderRadius: 3 },
+	modeChip: { borderWidth: 1, borderColor: "transparent", borderRadius: 6, paddingHorizontal: 9, paddingVertical: 4 },
 	modeText: { fontSize: 11, fontWeight: "500" },
 	clock: { fontSize: 44, fontWeight: "700", textAlign: "center", fontVariant: ["tabular-nums"] },
 	timerRow: { flexDirection: "row", gap: 8 },

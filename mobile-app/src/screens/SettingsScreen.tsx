@@ -1,16 +1,18 @@
 import React, { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { QrCode, RefreshCw, Unlink } from "lucide-react-native";
+import { Cloud, LogIn, LogOut, RefreshCw } from "lucide-react-native";
 import {
 	DEFAULT_PROVIDER_CONFIG,
 	loadProviderConfig,
-	loadSyncConfig,
 	saveProviderConfig,
 } from "../lib/secure-config";
-import { pairAndSyncWithQr, syncWithDesktop, unpairDesktop } from "../lib/sync";
+import {
+	convexSyncBundle,
+	loadLastCloudSync,
+	type ConvexSession,
+} from "../lib/convex-auth";
 import { BUILTIN_THEMES, useTheme } from "../theme/themes";
 import { useDialog } from "../components/DialogProvider";
-import { QrPairModal } from "../components/QrPairModal";
 import type { ProviderConfig, ProviderId } from "../types";
 
 const PROVIDERS: { id: ProviderId; label: string }[] = [
@@ -20,27 +22,27 @@ const PROVIDERS: { id: ProviderId; label: string }[] = [
 	{ id: "custom", label: "Custom" },
 ];
 
-export function SettingsScreen() {
+export function SettingsScreen({
+	session,
+	onSynced,
+	onSignOut,
+	onRequestAuth,
+}: {
+	session: ConvexSession | null;
+	onSynced?: () => void;
+	onSignOut?: () => void;
+	onRequestAuth?: () => void;
+}) {
 	const { theme, setThemeId } = useTheme();
 	const dialog = useDialog();
 	const [cfg, setCfg] = useState<ProviderConfig>(DEFAULT_PROVIDER_CONFIG);
-	const [serverUrl, setServerUrl] = useState("http://192.168.0.100:3456");
-	const [paired, setPaired] = useState(false);
 	const [lastSync, setLastSync] = useState<string | null>(null);
 	const [syncing, setSyncing] = useState(false);
-	const [scannerOpen, setScannerOpen] = useState(false);
-
-	const refreshSyncState = async () => {
-		const s = await loadSyncConfig();
-		setServerUrl(s.serverUrl);
-		setPaired(Boolean(s.deviceToken));
-		setLastSync(s.lastSyncedAt);
-	};
 
 	useEffect(() => {
 		void (async () => {
 			setCfg(await loadProviderConfig());
-			await refreshSyncState();
+			setLastSync(await loadLastCloudSync());
 		})();
 	}, []);
 
@@ -49,107 +51,97 @@ export function SettingsScreen() {
 		dialog.toast("Keys saved securely on device", "success");
 	};
 
-	const handleQrScanned = async (data: string) => {
-		setScannerOpen(false);
-		setSyncing(true);
-		try {
-			const res = await pairAndSyncWithQr(data);
-			await refreshSyncState();
-			dialog.toast(
-				`Paired & synced ↑${res.sync.pushedChats}/${res.sync.pushedNodes}/${res.sync.pushedCards} ↓${res.sync.pulledChats}/${res.sync.pulledNodes}/${res.sync.pulledCards}`,
-				"success",
-			);
-		} catch (err) {
-			dialog.toast(err instanceof Error ? err.message : "Could not pair from QR", "error");
-		} finally {
-			setSyncing(false);
-		}
-	};
-
 	const runSync = async () => {
 		setSyncing(true);
 		try {
-			const res = await syncWithDesktop(serverUrl);
+			const res = await convexSyncBundle();
 			setLastSync(res.syncedAt);
+			onSynced?.();
 			dialog.toast(
 				`Synced ↑${res.pushedChats}/${res.pushedNodes}/${res.pushedCards} ↓${res.pulledChats}/${res.pulledNodes}/${res.pulledCards}`,
 				"success",
 			);
 		} catch (err) {
-			dialog.toast(err instanceof Error ? err.message : "Could not reach desktop", "error");
+			dialog.toast(err instanceof Error ? err.message : "Could not sync to cloud", "error");
 		} finally {
 			setSyncing(false);
 		}
 	};
 
-	const handleUnpair = async () => {
+	const handleSignOut = async () => {
 		const ok = await dialog.confirm({
-			title: "Unpair desktop?",
-			message: "Your local data stays on your phone, but you'll need to scan the QR code again to sync.",
-			confirmLabel: "Unpair",
+			title: "Sign out?",
+			message: "Your local data stays on this device, and you can sign back in anytime to resume cloud sync.",
+			confirmLabel: "Sign Out",
 			destructive: true,
 		});
 		if (!ok) return;
-		await unpairDesktop();
-		await refreshSyncState();
-		dialog.toast("Desktop unpaired");
+		onSignOut?.();
 	};
 
 	return (
 		<ScrollView style={[styles.root, { backgroundColor: theme.background }]} contentContainerStyle={{ padding: 14, gap: 14, paddingBottom: 32 }}>
-			{/* Desktop QR Pairing & Authenticated Sync */}
+			{/* Account & Convex Cloud Sync */}
 			<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
 				<View style={styles.rowBetween}>
-					<Text style={[styles.groupLabel, { color: theme.textMuted }]}>DESKTOP COMPANION SYNC</Text>
+					<Text style={[styles.groupLabel, { color: theme.textMuted }]}>ACCOUNT & CLOUD SYNC</Text>
 					<View
 						style={[
 							styles.pill,
-							{ borderColor: paired ? theme.success : theme.hairline, backgroundColor: theme.background },
+							{ borderColor: session ? theme.success : theme.hairline, backgroundColor: theme.background },
 						]}
 					>
-						<Text style={{ fontSize: 10, fontWeight: "600", color: paired ? theme.success : theme.textMuted }}>
-							{paired ? "PAIRED" : "NOT PAIRED"}
+						<Text style={{ fontSize: 10, fontWeight: "600", color: session ? theme.success : theme.textMuted }}>
+							{session ? "SIGNED IN" : "OFFLINE"}
 						</Text>
 					</View>
 				</View>
 
-				<Text style={[styles.hint, { color: theme.textMuted }]}>
-					Scan the exact same QR code in Desktop Settings → Mobile to pair this phone and sync both ways automatically.
-				</Text>
-
-				<Pressable
-					style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]}
-					onPress={() => setScannerOpen(true)}
-					disabled={syncing}
-				>
-					<QrCode color={theme.primaryFg} size={16} />
-					<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
-						{paired ? "Re-scan QR Code" : "Scan QR to Pair & Sync"}
-					</Text>
-				</Pressable>
-
-				{paired && (
+				{session ? (
 					<>
+						<View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+							<Cloud color={theme.text} size={16} />
+							<Text style={{ color: theme.text, fontSize: 14, fontWeight: "600" }}>
+								{session.username}
+							</Text>
+						</View>
+						<Text style={[styles.hint, { color: theme.textMuted }]}>
+							Your lessons, knowledge graph, and flashcards sync securely to your private Convex account.
+						</Text>
 						<Pressable
-							style={[styles.secondaryBtn, { borderColor: theme.border, backgroundColor: theme.background }]}
+							style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]}
 							onPress={() => void runSync()}
 							disabled={syncing}
 						>
-							{syncing ? <ActivityIndicator color={theme.text} size="small" /> : <RefreshCw color={theme.text} size={15} />}
-							<Text style={{ color: theme.text, fontWeight: "600", fontSize: 13 }}>
+							{syncing ? <ActivityIndicator color={theme.primaryFg} size="small" /> : <RefreshCw color={theme.primaryFg} size={15} />}
+							<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
 								{syncing ? "Syncing…" : "Sync Now"}
 							</Text>
 						</Pressable>
 						<View style={styles.rowBetween}>
 							<Text style={[styles.meta, { color: theme.textMuted, flex: 1 }]} numberOfLines={1}>
-								{serverUrl}
-								{lastSync ? ` · ${new Date(lastSync).toLocaleTimeString()}` : ""}
+								{lastSync ? `Last synced ${new Date(lastSync).toLocaleTimeString()}` : "Not synced yet"}
 							</Text>
-							<Pressable onPress={() => void handleUnpair()} hitSlop={8} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-								<Unlink color={theme.error} size={12} />
-								<Text style={{ color: theme.error, fontSize: 11, fontWeight: "600" }}>Unpair</Text>
+							<Pressable onPress={() => void handleSignOut()} hitSlop={8} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+								<LogOut color={theme.error} size={12} />
+								<Text style={{ color: theme.error, fontSize: 11, fontWeight: "600" }}>Sign Out</Text>
 							</Pressable>
 						</View>
+					</>
+				) : (
+					<>
+						<Text style={[styles.hint, { color: theme.textMuted }]}>
+							You are using LearnHarness offline. Create an account or sign in to back up and sync across devices.
+						</Text>
+						<Pressable
+							style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]}
+							onPress={() => onRequestAuth?.()}
+						>
+							<LogIn color={theme.primaryFg} size={15} />
+							<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
+								Sign In / Create Account
+							</Text>
+						</Pressable>
 					</>
 				)}
 			</View>
@@ -306,12 +298,6 @@ export function SettingsScreen() {
 					<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>Save Keys Securely</Text>
 				</Pressable>
 			</View>
-
-			<QrPairModal
-				visible={scannerOpen}
-				onClose={() => setScannerOpen(false)}
-				onScanned={(data) => void handleQrScanned(data)}
-			/>
 		</ScrollView>
 	);
 }

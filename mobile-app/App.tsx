@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Animated, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import {
+	ActivityIndicator,
+	BackHandler,
+	Modal,
+	Pressable,
+	ScrollView,
+	StyleSheet,
+	Text,
+	TextInput,
+	View,
+} from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import {
@@ -7,6 +17,7 @@ import {
 	Dumbbell,
 	Flame,
 	Layers,
+	MessageSquare,
 	MoreHorizontal,
 	PanelLeftClose,
 	PanelLeftOpen,
@@ -19,50 +30,84 @@ import {
 import { ThemeProvider, useTheme } from "./src/theme/themes";
 import { DialogProvider, useDialog } from "./src/components/DialogProvider";
 import { LhMark } from "./src/components/LhMark";
-import { InteractiveGraph } from "./src/components/InteractiveGraph";
 import { ChatScreen } from "./src/screens/ChatScreen";
 import { GraphScreen } from "./src/screens/GraphScreen";
 import { FlashcardsScreen } from "./src/screens/FlashcardsScreen";
 import { StudyScreen } from "./src/screens/StudyScreen";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
-import { loadSyncConfig } from "./src/lib/secure-config";
-import { syncWithDesktop } from "./src/lib/sync";
-import { addMessage, createChat, deleteChat, getStudyActivityDates, listChats, listGraphChains, listGraphNodes, renameChat } from "./src/db/store";
-import type { SyncChat, SyncGraphChain, SyncGraphNode } from "./src/types";
+import { AuthScreen } from "./src/screens/AuthScreen";
+import {
+	convexSignOut,
+	convexSyncBundle,
+	isOfflineGuest,
+	loadConvexSession,
+	setOfflineGuest,
+	type ConvexSession,
+} from "./src/lib/convex-auth";
+import {
+	addMessage,
+	createChat,
+	deleteChat,
+	getMeta,
+	getStudyActivityDates,
+	listChats,
+	listFlashcards,
+	listGraphNodes,
+	renameChat,
+} from "./src/db/store";
+import type { SyncChat } from "./src/types";
 
-type ViewMode = "home" | "chat" | "graph" | "flashcards" | "study" | "settings";
+type Tab = "learn" | "graph" | "cards" | "study";
+type Route = Tab | "chat" | "settings";
 
 function dateKey(d: Date): string {
 	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-function DesktopStyleShell() {
+function MobileAppShell() {
 	const { theme } = useTheme();
 	const dialog = useDialog();
+
+	const [authReady, setAuthReady] = useState(false);
+	const [session, setSession] = useState<ConvexSession | null>(null);
+	const [offlineMode, setOfflineMode] = useState(false);
+	const [authModalVisible, setAuthModalVisible] = useState(false);
+
+	const [route, setRoute] = useState<Route>("learn");
+	const [lastTab, setLastTab] = useState<Tab>("learn");
 	const [drawerOpen, setDrawerOpen] = useState(false);
 	const [graphSheetOpen, setGraphSheetOpen] = useState(false);
-	const [view, setView] = useState<ViewMode>("home");
+
 	const [chats, setChats] = useState<SyncChat[]>([]);
-	const [nodes, setNodes] = useState<SyncGraphNode[]>([]);
-	const [chains, setChains] = useState<SyncGraphChain[]>([]);
+	const [dueCardsCount, setDueCardsCount] = useState(0);
+	const [nodeCount, setNodeCount] = useState(0);
+	const [streak, setStreak] = useState(0);
+
 	const [activeChatId, setActiveChatId] = useState<string | null>(null);
 	const [draftKind, setDraftKind] = useState<"teach" | "practice">("teach");
 	const [query, setQuery] = useState("");
 	const [homePrompt, setHomePrompt] = useState("");
-	const [selectedHomeNode, setSelectedHomeNode] = useState<SyncGraphNode | null>(null);
-	const [streak, setStreak] = useState(0);
 	const didAutoSyncRef = useRef(false);
 
 	const refreshAll = useCallback(async () => {
-		const [loadedChats, loadedNodes, loadedChains, dates] = await Promise.all([
+		const [loadedChats, loadedNodes, loadedCards, dates, restRaw] = await Promise.all([
 			listChats(),
 			listGraphNodes(),
-			listGraphChains(),
+			listFlashcards(),
 			getStudyActivityDates(),
+			getMeta("rest_days"),
 		]);
 		setChats(loadedChats);
-		setNodes(loadedNodes);
-		setChains(loadedChains);
+		setNodeCount(loadedNodes.length);
+		const nowMs = Date.now();
+		setDueCardsCount(loadedCards.filter((c) => Date.parse(c.dueAt) <= nowMs).length);
+
+		// Include rest_days so Home streak ALWAYS matches StudyScreen streak
+		let restDays: string[] = [];
+		try {
+			if (restRaw) restDays = JSON.parse(restRaw) as string[];
+		} catch { /* ignore */ }
+		const restSet = new Set(restDays);
 		const activeDays = new Set(
 			dates
 				.map((iso) => new Date(iso))
@@ -71,50 +116,121 @@ function DesktopStyleShell() {
 		);
 		let count = 0;
 		const today = new Date();
-		for (let i = 0; i < 60; i++) {
+		for (let i = 0; i < 84; i++) {
 			const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
 			const k = dateKey(d);
-			if (i === 0 && !activeDays.has(k)) continue;
-			if (activeDays.has(k)) count += 1;
+			const active = activeDays.has(k) || restSet.has(k);
+			if (i === 0 && !active) continue;
+			if (active) count += 1;
 			else break;
 		}
 		setStreak(count);
 	}, []);
 
-	// Load once on mount (fast startup — no reload on every drawer toggle or tab change)
 	useEffect(() => {
 		void refreshAll();
 	}, [refreshAll]);
 
-	// Run auto-sync at most ONCE per app launch if already paired
+	// Load saved Convex session + offline-guest choice on startup
 	useEffect(() => {
-		if (didAutoSyncRef.current) return;
+		void (async () => {
+			const [saved, offline] = await Promise.all([loadConvexSession(), isOfflineGuest()]);
+			setSession(saved);
+			setOfflineMode(offline);
+			setAuthReady(true);
+		})();
+	}, []);
+
+	// Single-fire silent auto-sync on app launch when signed in
+	useEffect(() => {
+		if (!authReady || !session || didAutoSyncRef.current) return;
 		didAutoSyncRef.current = true;
 		void (async () => {
 			try {
-				const cfg = await loadSyncConfig();
-				if (cfg.deviceToken && cfg.serverUrl) {
-					const res = await syncWithDesktop(cfg.serverUrl, cfg.deviceToken);
-					await refreshAll();
-					if (res.pulledChats > 0 || res.pulledNodes > 0 || res.pulledCards > 0) {
-						dialog.toast(`Auto-synced ↓${res.pulledChats}/${res.pulledNodes}/${res.pulledCards}`, "success");
-					}
+				const res = await convexSyncBundle();
+				await refreshAll();
+				if (res.pulledChats > 0 || res.pulledNodes > 0 || res.pulledCards > 0) {
+					dialog.toast(`Synced ↓${res.pulledChats}/${res.pulledNodes}/${res.pulledCards}`, "success");
 				}
-			} catch {
-				// Offline or away from laptop: silent local-first mode
-			}
+			} catch { /* offline: stay quiet */ }
 		})();
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, []);
+	}, [authReady, session]);
+
+	const handleAuthenticated = async (next: ConvexSession) => {
+		setSession(next);
+		setOfflineMode(false);
+		setAuthModalVisible(false);
+		didAutoSyncRef.current = true;
+		try {
+			const res = await convexSyncBundle();
+			await refreshAll();
+			dialog.toast(
+				res.pulledChats > 0 || res.pulledNodes > 0 || res.pulledCards > 0
+					? `Welcome, ${next.username} · Synced`
+					: `Welcome, ${next.username}`,
+				"success",
+			);
+		} catch {
+			await refreshAll();
+			dialog.toast(`Signed in as ${next.username}`, "success");
+		}
+	};
+
+	const handleContinueOffline = async () => {
+		await setOfflineGuest(true);
+		setOfflineMode(true);
+		setAuthModalVisible(false);
+	};
+
+	const handleSignOut = async () => {
+		await convexSignOut();
+		setSession(null);
+		setOfflineMode(false);
+		didAutoSyncRef.current = false;
+		setRoute("learn");
+		setLastTab("learn");
+		setActiveChatId(null);
+	};
+
+	// Real Android hardware / gesture Back handling (never exit from sub-views!)
+	useEffect(() => {
+		const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+			if (graphSheetOpen) {
+				setGraphSheetOpen(false);
+				return true;
+			}
+			if (drawerOpen) {
+				setDrawerOpen(false);
+				return true;
+			}
+			if (route === "chat" || route === "settings") {
+				setRoute(lastTab);
+				return true;
+			}
+			if (route !== "learn") {
+				setRoute("learn");
+				setLastTab("learn");
+				return true;
+			}
+			return false;
+		});
+		return () => sub.remove();
+	}, [graphSheetOpen, drawerOpen, route, lastTab]);
+
+	const goTab = (tab: Tab) => {
+		setLastTab(tab);
+		setRoute(tab);
+		setDrawerOpen(false);
+	};
 
 	const openNewSession = async (kind: "teach" | "practice", initialText?: string) => {
 		const clean = initialText?.trim();
 		setDrawerOpen(false);
 		setDraftKind(kind);
 		if (!clean) {
-			// Just open an empty draft — do NOT write a blank row to SQLite yet!
 			setActiveChatId(null);
-			setView("chat");
+			setRoute("chat");
 			return;
 		}
 		const created = await createChat(clean.slice(0, 42), kind);
@@ -122,7 +238,7 @@ function DesktopStyleShell() {
 		await refreshAll();
 		setHomePrompt("");
 		setActiveChatId(created.id);
-		setView("chat");
+		setRoute("chat");
 	};
 
 	const openSessionMenu = (chat: SyncChat) => {
@@ -160,7 +276,7 @@ function DesktopStyleShell() {
 							await deleteChat(chat.id);
 							if (activeChatId === chat.id) {
 								setActiveChatId(null);
-								setView("home");
+								setRoute("learn");
 							}
 							await refreshAll();
 							dialog.toast("Session deleted");
@@ -176,33 +292,60 @@ function DesktopStyleShell() {
 		[chats, query],
 	);
 	const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
+	const recentChats = chats.slice(0, 5);
 
 	const headerTitle =
-		view === "chat"
+		route === "chat"
 			? activeChat?.title ?? (draftKind === "practice" ? "Practice" : "New Lesson")
-			: view === "graph"
-				? "Knowledge Graph"
-				: view === "flashcards"
+			: route === "graph"
+				? "Graph"
+				: route === "cards"
 					? "Flashcards"
-					: view === "study"
-						? "Study & Timer"
-						: view === "settings"
+					: route === "study"
+						? "Study"
+						: route === "settings"
 							? "Settings"
 							: "LearnHarness";
+
+	const showBottomTabs = route !== "chat" && route !== "settings";
+
+	if (!authReady) {
+		return (
+			<SafeAreaView style={[styles.root, { backgroundColor: theme.background, alignItems: "center", justifyContent: "center" }]} edges={["top", "bottom"]}>
+				<StatusBar style={theme.mode === "dark" ? "light" : "dark"} />
+				<ActivityIndicator color={theme.textMuted} />
+			</SafeAreaView>
+		);
+	}
+
+	if ((!session && !offlineMode) || authModalVisible) {
+		return (
+			<AuthScreen
+				onAuthenticated={(s) => void handleAuthenticated(s)}
+				onContinueOffline={() => void handleContinueOffline()}
+			/>
+		);
+	}
 
 	return (
 		<SafeAreaView style={[styles.root, { backgroundColor: theme.background }]} edges={["top", "bottom"]}>
 			<StatusBar style={theme.mode === "dark" ? "light" : "dark"} />
 
-			{/* Minimal Desktop-style Top Bar */}
-			<View style={[styles.topBar, { borderBottomColor: view === "home" ? "transparent" : theme.hairline, backgroundColor: theme.background }]}>
-				<Pressable onPress={() => setDrawerOpen(true)} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Open sidebar">
-					<PanelLeftOpen color={theme.text} size={20} />
-				</Pressable>
+			{/* Compact Header */}
+			<View style={[styles.topBar, { borderBottomColor: theme.hairline, backgroundColor: theme.background }]}>
+				{route === "chat" || route === "settings" ? (
+					<Pressable onPress={() => setRoute(lastTab)} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Back">
+						<X color={theme.text} size={20} />
+					</Pressable>
+				) : (
+					<Pressable onPress={() => setDrawerOpen(true)} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Sessions drawer">
+						<PanelLeftOpen color={theme.text} size={20} />
+					</Pressable>
+				)}
 				<Text style={[styles.topTitle, { color: theme.text }]} numberOfLines={1}>
 					{headerTitle}
 				</Text>
-				{view === "chat" && activeChat ? (
+				{route === "chat" ? (
 					<Pressable
 						onPress={() => setGraphSheetOpen(true)}
 						style={[styles.chip, { borderColor: theme.border, backgroundColor: theme.surface }]}
@@ -210,111 +353,169 @@ function DesktopStyleShell() {
 						<Waypoints color={theme.textMuted} size={12} />
 						<Text style={[styles.chipText, { color: theme.textMuted }]}>GRAPH</Text>
 					</Pressable>
-				) : view === "home" ? (
-					<View style={[styles.chip, { borderColor: theme.hairline, backgroundColor: theme.surface }]}>
-						<Text style={[styles.chipText, { color: theme.textMuted }]}>{nodes.length} NODES</Text>
-					</View>
-				) : (
-					<Pressable onPress={() => void openNewSession("teach")} style={styles.iconBtn} hitSlop={8}>
-						<Plus color={theme.textMuted} size={20} />
+				) : route === "settings" ? null : (
+					<Pressable onPress={() => setRoute("settings")} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Settings">
+						<Settings color={theme.textMuted} size={19} />
 					</Pressable>
 				)}
 			</View>
 
 			{/* Main Content */}
 			<View style={styles.body}>
-				{view === "chat" ? (
+				{route === "chat" ? (
 					<ChatScreen
 						chatId={activeChatId}
 						draftKind={draftKind}
 						onCreated={(newId) => setActiveChatId(newId)}
 						onTitleChange={() => void refreshAll()}
 					/>
-				) : view === "graph" ? (
-					<GraphScreen />
-				) : view === "flashcards" ? (
-					<FlashcardsScreen />
-				) : view === "study" ? (
-					<StudyScreen />
-				) : view === "settings" ? (
-					<SettingsScreen />
+				) : route === "graph" ? (
+					<GraphScreen onGraphChange={() => void refreshAll()} />
+				) : route === "cards" ? (
+					<FlashcardsScreen onCardsChange={() => void refreshAll()} />
+				) : route === "study" ? (
+					<StudyScreen onStudyChange={() => void refreshAll()} />
+				) : route === "settings" ? (
+					<SettingsScreen
+						session={session}
+						onSynced={() => void refreshAll()}
+						onSignOut={() => void handleSignOut()}
+						onRequestAuth={() => setAuthModalVisible(true)}
+					/>
 				) : (
-					/* Desktop LearnHarness Home: Live Node Graph Canvas + Floating Bottom Composer */
-					<KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-						<View style={{ flex: 1 }}>
-							<InteractiveGraph
-								nodes={nodes}
-								chains={chains}
-								selectedId={selectedHomeNode?.id}
-								onSelectNode={(n) => setSelectedHomeNode((prev) => (prev?.id === n.id ? null : n))}
-								height="100%"
+					/* Mobile-First Learn Launchpad */
+					<ScrollView style={{ flex: 1 }} contentContainerStyle={styles.launchpad} keyboardShouldPersistTaps="handled">
+						<View style={styles.statsRow}>
+							<Pressable
+								onPress={() => goTab("study")}
+								style={[styles.miniStat, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
+							>
+								<Flame color={streak > 0 ? theme.warning : theme.textMuted} size={16} />
+								<Text style={[styles.miniStatNum, { color: theme.text }]}>{streak}</Text>
+								<Text style={[styles.miniStatLabel, { color: theme.textMuted }]}>STREAK</Text>
+							</Pressable>
+							<Pressable
+								onPress={() => goTab("cards")}
+								style={[styles.miniStat, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
+							>
+								<Layers color={dueCardsCount > 0 ? theme.success : theme.textMuted} size={16} />
+								<Text style={[styles.miniStatNum, { color: theme.text }]}>{dueCardsCount}</Text>
+								<Text style={[styles.miniStatLabel, { color: theme.textMuted }]}>DUE</Text>
+							</Pressable>
+							<Pressable
+								onPress={() => goTab("graph")}
+								style={[styles.miniStat, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
+							>
+								<Waypoints color={theme.textMuted} size={16} />
+								<Text style={[styles.miniStatNum, { color: theme.text }]}>{nodeCount}</Text>
+								<Text style={[styles.miniStatLabel, { color: theme.textMuted }]}>NODES</Text>
+							</Pressable>
+						</View>
+
+						{/* 1-tap Prompt Input */}
+						<View style={[styles.promptCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+							<TextInput
+								value={homePrompt}
+								onChangeText={setHomePrompt}
+								placeholder="What do you want to understand?"
+								placeholderTextColor={theme.textMuted}
+								onSubmitEditing={() => {
+									if (homePrompt.trim()) void openNewSession("teach", homePrompt);
+								}}
+								style={[styles.promptInput, { color: theme.text }]}
 							/>
-
-							{selectedHomeNode && (
-								<View style={[styles.homeNodeCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-									<View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-										<Text style={[styles.homeNodeTitle, { color: theme.text }]} numberOfLines={1}>
-											{selectedHomeNode.name}
-										</Text>
-										<Pressable onPress={() => setSelectedHomeNode(null)} hitSlop={8}>
-											<X color={theme.textMuted} size={15} />
-										</Pressable>
-									</View>
-									<Text style={[styles.homeNodeBody, { color: theme.textMuted }]} numberOfLines={3}>
-										{selectedHomeNode.statement}
-									</Text>
-									<Pressable
-										onPress={() => {
-											setSelectedHomeNode(null);
-											setView("graph");
-										}}
-										style={[styles.homeNodeLink, { borderColor: theme.hairline }]}
-									>
-										<Text style={{ color: theme.text, fontSize: 12, fontWeight: "600" }}>Open in Graph</Text>
-									</Pressable>
-								</View>
-							)}
-
-							{nodes.length === 0 && (
-								<View style={styles.emptyGraphOverlay} pointerEvents="none">
-									<LhMark size={44} primary={theme.text} muted={theme.textMuted} />
-									<Text style={[styles.emptyGraphTitle, { color: theme.text }]}>Your knowledge graph lives here</Text>
-									<Text style={[styles.emptyGraphSub, { color: theme.textMuted }]}>
-										Start a lesson below, or pair with Desktop in Settings to sync your graph.
-									</Text>
-								</View>
-							)}
+							<Pressable
+								onPress={() => void openNewSession("teach", homePrompt)}
+								style={[styles.promptSend, { backgroundColor: homePrompt.trim() ? theme.primaryBg : theme.hairline }]}
+							>
+								<ArrowUp color={homePrompt.trim() ? theme.primaryFg : theme.textMuted} size={16} />
+							</Pressable>
 						</View>
 
-						{/* Floating Desktop-Style Composer Pill */}
-						<View style={styles.homeComposerWrap}>
-							<View style={[styles.homeComposer, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-								<TextInput
-									value={homePrompt}
-									onChangeText={setHomePrompt}
-									placeholder="What do you want to understand?"
-									placeholderTextColor={theme.textMuted}
-									onSubmitEditing={() => {
-										if (homePrompt.trim()) void openNewSession("teach", homePrompt);
-									}}
-									style={[styles.homeInput, { color: theme.text }]}
-								/>
-								<Pressable
-									onPress={() => void openNewSession("teach", homePrompt)}
-									style={[
-										styles.homeSend,
-										{ backgroundColor: homePrompt.trim() ? theme.primaryBg : theme.hairline },
-									]}
-								>
-									<ArrowUp color={homePrompt.trim() ? theme.primaryFg : theme.textMuted} size={16} />
+						{/* Quick Start Actions */}
+						<View style={styles.quickRow}>
+							<Pressable
+								onPress={() => void openNewSession("teach")}
+								style={[styles.quickBtn, { backgroundColor: theme.primaryBg }]}
+							>
+								<Plus color={theme.primaryFg} size={16} />
+								<Text style={[styles.quickText, { color: theme.primaryFg }]}>Teaching</Text>
+							</Pressable>
+							<Pressable
+								onPress={() => void openNewSession("practice")}
+								style={[styles.quickBtn, { backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border }]}
+							>
+								<Dumbbell color={theme.text} size={16} />
+								<Text style={[styles.quickText, { color: theme.text }]}>Practice</Text>
+							</Pressable>
+						</View>
+
+						{/* Recent Sessions */}
+						<View style={styles.sectionHeader}>
+							<Text style={[styles.sectionLabel, { color: theme.textMuted }]}>RECENT SESSIONS</Text>
+							{chats.length > 5 && (
+								<Pressable onPress={() => setDrawerOpen(true)}>
+									<Text style={[styles.seeAll, { color: theme.textMuted }]}>All ({chats.length})</Text>
 								</Pressable>
-							</View>
+							)}
 						</View>
-					</KeyboardAvoidingView>
+
+						{recentChats.length === 0 ? (
+							<Text style={[styles.emptyText, { color: theme.textMuted }]}>
+								No sessions yet — start a lesson above or sync with Desktop in Settings.
+							</Text>
+						) : (
+							<View style={{ gap: 8 }}>
+								{recentChats.map((c) => (
+									<Pressable
+										key={c.id}
+										onPress={() => {
+											setActiveChatId(c.id);
+											setRoute("chat");
+										}}
+										onLongPress={() => openSessionMenu(c)}
+										style={[styles.recentRow, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
+									>
+										<View style={{ flex: 1 }}>
+											<Text style={[styles.recentTitle, { color: theme.text }]} numberOfLines={1}>
+												{c.title}
+											</Text>
+											<Text style={[styles.recentMeta, { color: theme.textMuted }]}>
+												{c.kind === "practice" ? "Practice" : "Teaching"} · {new Date(c.updatedAt).toLocaleDateString()}
+											</Text>
+										</View>
+										<Pressable onPress={() => openSessionMenu(c)} hitSlop={8}>
+											<MoreHorizontal color={theme.textMuted} size={16} />
+										</Pressable>
+									</Pressable>
+								))}
+							</View>
+						)}
+					</ScrollView>
 				)}
 			</View>
 
-			{/* In-Chat Live Node Graph Sheet */}
+			{/* Thumb-Friendly 4-Tab Bottom Bar */}
+			{showBottomTabs && (
+				<View style={[styles.tabBar, { backgroundColor: theme.surface, borderTopColor: theme.hairline }]}>
+					{([
+						{ id: "learn", label: "Learn", Icon: MessageSquare },
+						{ id: "graph", label: "Graph", Icon: Waypoints },
+						{ id: "cards", label: dueCardsCount > 0 ? `Cards (${dueCardsCount})` : "Cards", Icon: Layers },
+						{ id: "study", label: "Study", Icon: Flame },
+					] as const).map(({ id, label, Icon }) => {
+						const active = route === id;
+						return (
+							<Pressable key={id} onPress={() => goTab(id)} style={styles.tabItem}>
+								<Icon color={active ? theme.text : theme.textMuted} size={20} />
+								<Text style={[styles.tabLabel, { color: active ? theme.text : theme.textMuted }]}>{label}</Text>
+							</Pressable>
+						);
+					})}
+				</View>
+			)}
+
+			{/* In-Chat Live Graph Modal */}
 			<Modal visible={graphSheetOpen} animationType="slide" onRequestClose={() => setGraphSheetOpen(false)}>
 				<SafeAreaView style={[styles.root, { backgroundColor: theme.background }]} edges={["top", "bottom"]}>
 					<View style={[styles.topBar, { borderBottomColor: theme.hairline }]}>
@@ -323,59 +524,24 @@ function DesktopStyleShell() {
 							<X color={theme.text} size={20} />
 						</Pressable>
 					</View>
-					<GraphScreen />
+					<GraphScreen onGraphChange={() => void refreshAll()} />
 				</SafeAreaView>
 			</Modal>
 
-			{/* Left Slide-Out Sidebar Drawer */}
+			{/* Session History Drawer */}
 			<Modal visible={drawerOpen} transparent animationType="fade" onRequestClose={() => setDrawerOpen(false)}>
 				<Pressable style={styles.drawerBackdrop} onPress={() => setDrawerOpen(false)}>
-					<Animated.View
-						style={[styles.drawer, { backgroundColor: theme.background, borderRightColor: theme.border }]}
-						onStartShouldSetResponder={() => true}
-					>
+					<View style={[styles.drawer, { backgroundColor: theme.background, borderRightColor: theme.border }]} onStartShouldSetResponder={() => true}>
 						<SafeAreaView style={{ flex: 1 }} edges={["top", "bottom"]}>
 							<View style={styles.drawerHeader}>
-								<Pressable
-									style={styles.brandRow}
-									onPress={() => {
-										setView("home");
-										setDrawerOpen(false);
-									}}
-								>
-									<LhMark size={24} primary={theme.text} muted={theme.textMuted} />
-									<Text style={[styles.brandText, { color: theme.text }]}>LearnHarness</Text>
-								</Pressable>
+								<View style={styles.brandRow}>
+									<LhMark size={22} primary={theme.text} muted={theme.textMuted} />
+									<Text style={[styles.brandText, { color: theme.text }]}>Sessions</Text>
+								</View>
 								<Pressable onPress={() => setDrawerOpen(false)} style={styles.iconBtn} hitSlop={8}>
 									<PanelLeftClose color={theme.textMuted} size={18} />
 								</Pressable>
 							</View>
-
-							<View style={styles.doorGroup}>
-								<Pressable style={styles.doorBtn} onPress={() => void openNewSession("teach")}>
-									<Plus color={theme.textMuted} size={14} />
-									<Text style={[styles.doorLabel, { color: theme.textMuted }]}>TEACHING</Text>
-								</Pressable>
-								<Pressable style={styles.doorBtn} onPress={() => void openNewSession("practice")}>
-									<Dumbbell color={theme.textMuted} size={14} />
-									<Text style={[styles.doorLabel, { color: theme.textMuted }]}>PRACTICE</Text>
-								</Pressable>
-								<Pressable
-									style={[styles.doorBtn, view === "graph" && { backgroundColor: theme.surfaceAlt }]}
-									onPress={() => { setView("graph"); setDrawerOpen(false); }}
-								>
-									<Waypoints color={view === "graph" ? theme.text : theme.textMuted} size={14} />
-									<Text style={[styles.doorLabel, { color: view === "graph" ? theme.text : theme.textMuted }]}>KNOWLEDGE GRAPH</Text>
-								</Pressable>
-								<Pressable
-									style={[styles.doorBtn, view === "flashcards" && { backgroundColor: theme.surfaceAlt }]}
-									onPress={() => { setView("flashcards"); setDrawerOpen(false); }}
-								>
-									<Layers color={view === "flashcards" ? theme.text : theme.textMuted} size={14} />
-									<Text style={[styles.doorLabel, { color: view === "flashcards" ? theme.text : theme.textMuted }]}>FLASHCARDS</Text>
-								</Pressable>
-							</View>
-
 							<View style={[styles.searchBox, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
 								<Search color={theme.textMuted} size={13} />
 								<TextInput
@@ -386,19 +552,18 @@ function DesktopStyleShell() {
 									style={[styles.searchInput, { color: theme.text }]}
 								/>
 							</View>
-
-							<ScrollView style={{ flex: 1, marginTop: 8 }} contentContainerStyle={{ paddingHorizontal: 10, paddingBottom: 12 }}>
+							<ScrollView style={{ flex: 1, marginTop: 8 }} contentContainerStyle={{ paddingHorizontal: 10, paddingBottom: 16 }}>
 								{filteredChats.length === 0 ? (
-									<Text style={[styles.emptySessions, { color: theme.textMuted }]}>No sessions yet</Text>
+									<Text style={[styles.emptyText, { color: theme.textMuted }]}>No matching sessions</Text>
 								) : (
 									filteredChats.map((c) => {
-										const active = view === "chat" && activeChatId === c.id;
+										const active = route === "chat" && activeChatId === c.id;
 										return (
 											<Pressable
 												key={c.id}
 												onPress={() => {
 													setActiveChatId(c.id);
-													setView("chat");
+													setRoute("chat");
 													setDrawerOpen(false);
 												}}
 												onLongPress={() => openSessionMenu(c)}
@@ -415,31 +580,8 @@ function DesktopStyleShell() {
 									})
 								)}
 							</ScrollView>
-
-							<View style={[styles.drawerFooter, { borderTopColor: theme.hairline }]}>
-								<Pressable
-									style={styles.footerBtn}
-									onPress={() => {
-										setView("settings");
-										setDrawerOpen(false);
-									}}
-								>
-									<Settings color={view === "settings" ? theme.text : theme.textMuted} size={14} />
-									<Text style={[styles.doorLabel, { color: view === "settings" ? theme.text : theme.textMuted }]}>SETTINGS</Text>
-								</Pressable>
-								<Pressable
-									style={[styles.streakPill, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
-									onPress={() => {
-										setView("study");
-										setDrawerOpen(false);
-									}}
-								>
-									<Flame color={streak > 0 ? theme.warning : theme.textMuted} size={13} />
-									<Text style={[styles.streakText, { color: theme.text }]}>{streak}</Text>
-								</Pressable>
-							</View>
 						</SafeAreaView>
-					</Animated.View>
+					</View>
 				</Pressable>
 			</Modal>
 		</SafeAreaView>
@@ -451,7 +593,7 @@ export default function App() {
 		<SafeAreaProvider>
 			<ThemeProvider>
 				<DialogProvider>
-					<DesktopStyleShell />
+					<MobileAppShell />
 				</DialogProvider>
 			</ThemeProvider>
 		</SafeAreaProvider>
@@ -466,32 +608,34 @@ const styles = StyleSheet.create({
 	chip: { flexDirection: "row", alignItems: "center", gap: 5, borderWidth: 1, borderRadius: 99, paddingHorizontal: 9, paddingVertical: 4 },
 	chipText: { fontSize: 10, fontWeight: "600", letterSpacing: 0.8 },
 	body: { flex: 1 },
-	emptyGraphOverlay: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", paddingHorizontal: 32, gap: 10 },
-	emptyGraphTitle: { fontSize: 18, fontWeight: "600", textAlign: "center", marginTop: 4 },
-	emptyGraphSub: { fontSize: 13, textAlign: "center", lineHeight: 19 },
-	homeNodeCard: { position: "absolute", left: 14, right: 14, bottom: 12, borderWidth: 1, borderRadius: 12, padding: 12, gap: 6 },
-	homeNodeTitle: { flex: 1, fontSize: 14, fontWeight: "600" },
-	homeNodeBody: { fontSize: 12, lineHeight: 17 },
-	homeNodeLink: { alignSelf: "flex-start", borderWidth: 1, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 5, marginTop: 2 },
-	homeComposerWrap: { paddingHorizontal: 14, paddingBottom: 14, paddingTop: 4 },
-	homeComposer: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 16, paddingLeft: 14, paddingRight: 8, paddingVertical: 8 },
-	homeInput: { flex: 1, fontSize: 15, paddingVertical: 4 },
-	homeSend: { width: 34, height: 34, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+	launchpad: { padding: 16, gap: 14, paddingBottom: 28 },
+	statsRow: { flexDirection: "row", gap: 8 },
+	miniStat: { flex: 1, borderWidth: 1, borderRadius: 12, paddingVertical: 12, alignItems: "center", gap: 3 },
+	miniStatNum: { fontSize: 20, fontWeight: "700", fontVariant: ["tabular-nums"] },
+	miniStatLabel: { fontSize: 9, fontWeight: "600", letterSpacing: 1.0 },
+	promptCard: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 14, paddingLeft: 14, paddingRight: 8, paddingVertical: 8 },
+	promptInput: { flex: 1, fontSize: 15, paddingVertical: 4 },
+	promptSend: { width: 34, height: 34, borderRadius: 9, alignItems: "center", justifyContent: "center" },
+	quickRow: { flexDirection: "row", gap: 10 },
+	quickBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingVertical: 12, borderRadius: 10 },
+	quickText: { fontSize: 14, fontWeight: "600" },
+	sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 4 },
+	sectionLabel: { fontSize: 10, fontWeight: "600", letterSpacing: 1.1 },
+	seeAll: { fontSize: 12, fontWeight: "500" },
+	recentRow: { flexDirection: "row", alignItems: "center", gap: 10, borderWidth: 1, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 12 },
+	recentTitle: { fontSize: 14, fontWeight: "600" },
+	recentMeta: { fontSize: 11, marginTop: 2 },
+	emptyText: { fontSize: 13, textAlign: "center", marginTop: 24, lineHeight: 19 },
+	tabBar: { flexDirection: "row", borderTopWidth: 1, paddingVertical: 8 },
+	tabItem: { flex: 1, alignItems: "center", gap: 3 },
+	tabLabel: { fontSize: 10, fontWeight: "600" },
 	drawerBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.52)", flexDirection: "row" },
 	drawer: { width: 280, maxWidth: "82%", height: "100%", borderRightWidth: 1 },
 	drawerHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 14, paddingVertical: 12 },
-	brandRow: { flexDirection: "row", alignItems: "center", gap: 9 },
-	brandText: { fontSize: 16, fontWeight: "600", letterSpacing: -0.2 },
-	doorGroup: { paddingHorizontal: 10, gap: 2, marginBottom: 10 },
-	doorBtn: { flexDirection: "row", alignItems: "center", gap: 9, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 9 },
-	doorLabel: { fontSize: 11, fontWeight: "600", letterSpacing: 1.0 },
+	brandRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+	brandText: { fontSize: 16, fontWeight: "600" },
 	searchBox: { flexDirection: "row", alignItems: "center", gap: 7, marginHorizontal: 12, borderWidth: 1, borderRadius: 7, paddingHorizontal: 10, height: 34 },
 	searchInput: { flex: 1, fontSize: 13, paddingVertical: 0 },
-	emptySessions: { fontSize: 12, textAlign: "center", marginTop: 24 },
-	sessionRow: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 9 },
+	sessionRow: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 10 },
 	sessionTitle: { flex: 1, fontSize: 13 },
-	drawerFooter: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderTopWidth: 1, paddingHorizontal: 12, paddingVertical: 10 },
-	footerBtn: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 6, paddingVertical: 6 },
-	streakPill: { flexDirection: "row", alignItems: "center", gap: 5, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 },
-	streakText: { fontSize: 12, fontWeight: "600" },
 });

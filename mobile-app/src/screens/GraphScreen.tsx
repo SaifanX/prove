@@ -7,7 +7,7 @@ import { useDialog } from "../components/DialogProvider";
 import { InteractiveGraph } from "../components/InteractiveGraph";
 import type { SyncGraphChain, SyncGraphNode } from "../types";
 
-export function GraphScreen() {
+export function GraphScreen({ onGraphChange }: { onGraphChange?: () => void }) {
 	const { theme } = useTheme();
 	const dialog = useDialog();
 	const [nodes, setNodes] = useState<SyncGraphNode[]>([]);
@@ -45,6 +45,7 @@ export function GraphScreen() {
 		setStatement("");
 		setAdding(false);
 		await refresh();
+		onGraphChange?.();
 		dialog.toast("Proposition saved locally", "success");
 	};
 
@@ -59,6 +60,7 @@ export function GraphScreen() {
 		await deleteGraphNode(node.id);
 		setSelected(null);
 		await refresh();
+		onGraphChange?.();
 		dialog.toast("Node deleted");
 	};
 
@@ -91,18 +93,20 @@ export function GraphScreen() {
 				</Pressable>
 			</View>
 
-			<View style={[styles.canvasBox, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
-				<Text style={[styles.canvasMeta, { color: theme.textMuted }]}>
-					{nodes.length} NODES · {chains.length} CHAINS
-				</Text>
-				<InteractiveGraph
-					nodes={filtered}
-					chains={chains}
-					selectedId={selected?.id}
-					onSelectNode={(n) => setSelected(n)}
-					height={230}
-				/>
-			</View>
+			{!query.trim() && (
+				<View style={[styles.canvasBox, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+					<Text style={[styles.canvasMeta, { color: theme.textMuted }]}>
+						{nodes.length} NODES · {chains.length} CHAINS
+					</Text>
+					<InteractiveGraph
+						nodes={filtered}
+						chains={chains}
+						selectedId={selected?.id}
+						onSelectNode={(n) => setSelected(n)}
+						height={230}
+					/>
+				</View>
+			)}
 
 			<FlatList
 				data={filtered}
@@ -183,7 +187,7 @@ const styles = StyleSheet.create({
 	addBtn: { width: 38, height: 38, borderRadius: 8, alignItems: "center", justifyContent: "center" },
 	canvasBox: { marginHorizontal: 14, marginBottom: 12, borderRadius: 12, borderWidth: 1, overflow: "hidden" },
 	canvasMeta: { position: "absolute", top: 10, left: 12, fontSize: 10, fontWeight: "600", letterSpacing: 1.0, zIndex: 2 },
-	card: { borderWidth: 1, borderRadius: 10, padding: 12, marginBottom: 8 },
+	card: { borderWidth: 1, borderRadius: 10, padding: 12 },
 	cardTitle: { fontSize: 14, fontWeight: "600" },
 	cardBody: { fontSize: 12, marginTop: 3, lineHeight: 18 },
 	empty: { textAlign: "center", marginTop: 28, fontSize: 13 },
