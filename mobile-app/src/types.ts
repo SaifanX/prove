@@ -86,6 +86,12 @@ export interface AgentConfig {
 	customPrompt: string;
 	maxContextTurns: number;
 	autoExtractNodes: boolean;
+	strongModel?: string;
+	cheapModel?: string;
+	visionModel?: string;
+	graphTools?: boolean;
+	sessionTools?: boolean;
+	graphShowLabels?: boolean;
 }
 
 export interface ProviderConfig {

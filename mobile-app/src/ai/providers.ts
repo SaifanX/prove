@@ -103,7 +103,17 @@ export function normalizeCustomBaseUrl(raw: string): string {
 	return cleaned;
 }
 
+function pickModel(config: ProviderConfig, input: AiTurnInput, fallback: string): string {
+	if (input.imageBase64 && config.agent?.visionModel?.trim()) {
+		return config.agent.visionModel.trim();
+	}
+	if (config.agent?.strongModel?.trim()) {
+		return config.agent.strongModel.trim();
+	}
+	return fallback;
+}
 export function getActiveModelLabel(config: ProviderConfig): string {
+	if (config.agent?.strongModel?.trim()) return config.agent.strongModel.trim();
 	switch (config.activeProvider) {
 		case "gemini":
 			return config.geminiModel.trim() || "gemini-2.5-flash";
@@ -237,8 +247,14 @@ function buildSystemPrompt(config: ProviderConfig, kind: "teach" | "practice"): 
 	} else if (agent.style === "deep") {
 		extras.push("Style: Deep & rigorous — include derivations, edge cases, formal definitions, and counterexamples.");
 	}
-	if (!agent.autoExtractNodes) {
+	if (agent.autoExtractNodes === false) {
 		extras.push("Do NOT emit <lh_nodes> blocks in your replies.");
+	}
+	if (agent.graphTools !== false) {
+		extras.push("Connect new ideas to previously learned concepts when helpful.");
+	}
+	if (agent.sessionTools !== false) {
+		extras.push("Reference earlier parts of the learner's study progress when relevant.");
 	}
 	if (agent.customPrompt.trim()) {
 		extras.push(`Additional learner instructions:\n${agent.customPrompt.trim()}`);
@@ -262,7 +278,7 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 	if (config.activeProvider === "gemini") {
 		const key = config.geminiKey.trim();
 		if (!key) throw new Error("Add your Gemini API key in Settings.");
-		const model = config.geminiModel.trim() || "gemini-2.5-flash";
+		const model = pickModel(config, input, config.geminiModel.trim() || "gemini-2.5-flash");
 		const sseUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(key)}`;
 		const fallbackUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
 		const contents = msgs.map((m, i) => {
@@ -292,7 +308,7 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 	if (config.activeProvider === "anthropic") {
 		const key = config.anthropicKey.trim();
 		if (!key) throw new Error("Add your Anthropic API key in Settings.");
-		const model = config.anthropicModel.trim() || "claude-sonnet-4-20250514";
+		const model = pickModel(config, input, config.anthropicModel.trim() || "claude-sonnet-4-20250514");
 		const messages = msgs.map((m, i) => {
 			if (i === msgs.length - 1 && input.imageBase64) {
 				return {
@@ -337,7 +353,7 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 	const isCustom = config.activeProvider === "custom";
 	const apiKey = (isCustom ? config.customKey : config.openaiKey).trim();
 	const baseUrl = isCustom ? normalizeCustomBaseUrl(config.customBaseUrl) : "https://api.openai.com/v1";
-	const model = (isCustom ? config.customModel : config.openaiModel).trim() || (isCustom ? "" : "gpt-4o-mini");
+	const model = pickModel(config, input, (isCustom ? config.customModel : config.openaiModel).trim() || (isCustom ? "" : "gpt-4o-mini"));
 
 	if (!baseUrl) throw new Error("Enter a custom OpenAI-compatible base URL in Settings.");
 	if (!isCustom && !apiKey) throw new Error("Add your OpenAI API key in Settings.");

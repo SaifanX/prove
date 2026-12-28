@@ -9,6 +9,12 @@ export const DEFAULT_AGENT_CONFIG = {
 	customPrompt: "",
 	maxContextTurns: 16,
 	autoExtractNodes: true,
+	strongModel: "",
+	cheapModel: "",
+	visionModel: "",
+	graphTools: true,
+	sessionTools: true,
+	graphShowLabels: true,
 };
 
 export const DEFAULT_PROVIDER_CONFIG: ProviderConfig = {
