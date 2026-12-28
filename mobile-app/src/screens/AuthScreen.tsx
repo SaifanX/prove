@@ -15,6 +15,7 @@ import { StatusBar } from "expo-status-bar";
 import { LhMark } from "../components/LhMark";
 import { useTheme } from "../theme/themes";
 import { convexSignIn, convexSignUp, type ConvexSession } from "../lib/convex-auth";
+import { useKeyboardHeight } from "../lib/useKeyboardHeight";
 
 export function AuthScreen({
 	onAuthenticated,
@@ -24,6 +25,7 @@ export function AuthScreen({
 	onContinueOffline: () => void;
 }) {
 	const { theme } = useTheme();
+	const keyboardHeight = useKeyboardHeight();
 	const [mode, setMode] = useState<"signup" | "signin">("signup");
 	const [username, setUsername] = useState("");
 	const [password, setPassword] = useState("");
@@ -62,7 +64,7 @@ export function AuthScreen({
 				behavior={Platform.OS === "ios" ? "padding" : "height"}
 			>
 				<ScrollView
-					contentContainerStyle={styles.scroll}
+					contentContainerStyle={[styles.scroll, { paddingBottom: 20 + keyboardHeight }]}
 					keyboardShouldPersistTaps="handled"
 				>
 					<View style={styles.brandBlock}>

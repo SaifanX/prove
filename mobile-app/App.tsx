@@ -368,6 +368,7 @@ function MobileAppShell() {
 						draftKind={draftKind}
 						onCreated={(newId) => setActiveChatId(newId)}
 						onTitleChange={() => void refreshAll()}
+						onOpenSettings={() => setRoute("settings")}
 					/>
 				) : route === "graph" ? (
 					<GraphScreen onGraphChange={() => void refreshAll()} />

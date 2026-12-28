@@ -13,10 +13,11 @@ import {
 	type NativeSyntheticEvent,
 } from "react-native";
 import * as ImagePicker from "expo-image-picker";
-import { ArrowUp, ImagePlus, Layers, Square, X } from "lucide-react-native";
+import { ArrowDown, ArrowUp, ImagePlus, Layers, RotateCcw, Settings2, Square, X } from "lucide-react-native";
 import { addMessage, createChat, getChatWithMessages, makeId, renameChat, saveFlashcard, upsertGraphNode } from "../db/store";
-import { callAiProvider } from "../ai/providers";
+import { callAiProvider, getActiveModelLabel } from "../ai/providers";
 import { loadProviderConfig } from "../lib/secure-config";
+import { useKeyboardHeight } from "../lib/useKeyboardHeight";
 import { useTheme } from "../theme/themes";
 import { useDialog } from "../components/DialogProvider";
 import { MarkdownText } from "../components/MarkdownText";
@@ -234,23 +235,33 @@ export function ChatScreen({
 	draftKind = "teach",
 	onCreated,
 	onTitleChange,
+	onOpenSettings,
 }: {
 	chatId: string | null;
 	draftKind?: "teach" | "practice";
 	onCreated?: (newChatId: string) => void;
 	onTitleChange?: () => void;
+	onOpenSettings?: () => void;
 }) {
 	const { theme } = useTheme();
 	const dialog = useDialog();
+	const keyboardHeight = useKeyboardHeight();
 	const [chat, setChat] = useState<SyncChat | null>(null);
 	const [input, setInput] = useState("");
 	const [sending, setSending] = useState(false);
 	const [streamingText, setStreamingText] = useState("");
 	const [image, setImage] = useState<{ uri: string; base64: string; mime: string } | null>(null);
+	const [modelLabel, setModelLabel] = useState("");
+	const [lastError, setLastError] = useState<{ message: string; retryText: string } | null>(null);
+	const [showScrollDown, setShowScrollDown] = useState(false);
 
 	const listRef = useRef<FlatList<SyncMessage> | null>(null);
 	const isNearBottomRef = useRef(true);
 	const abortSignalRef = useRef<{ aborted: boolean; onAbort?: () => void } | null>(null);
+
+	useEffect(() => {
+		void loadProviderConfig().then((cfg) => setModelLabel(getActiveModelLabel(cfg)));
+	}, [chatId]);
 
 	useEffect(() => {
 		if (!chatId) {
@@ -269,8 +280,17 @@ export function ChatScreen({
 
 	const handleScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
 		const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
-		isNearBottomRef.current = layoutMeasurement.height + contentOffset.y >= contentSize.height - 80;
+		const near = layoutMeasurement.height + contentOffset.y >= contentSize.height - 80;
+		isNearBottomRef.current = near;
+		setShowScrollDown(!near && contentSize.height > layoutMeasurement.height + 120);
 	}, []);
+
+	// Scroll composer into view when Android keyboard opens
+	useEffect(() => {
+		if (keyboardHeight > 0 && isNearBottomRef.current) {
+			setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+		}
+	}, [keyboardHeight]);
 
 	// Only auto-scroll when the user hasn't manually scrolled up
 	useEffect(() => {
@@ -335,6 +355,7 @@ export function ChatScreen({
 		if (!chat || sending) return;
 		setSending(true);
 		setStreamingText("");
+		setLastError(null);
 		isNearBottomRef.current = true;
 		const attached = image;
 		setImage(null);
@@ -398,7 +419,8 @@ export function ChatScreen({
 		} catch (err) {
 			const message = err instanceof Error ? err.message : "Could not reach AI provider.";
 			if (message !== "Stopped.") {
-				dialog.toast(`${message} (saved locally)`, "error");
+				setLastError({ message, retryText: textToSend });
+				dialog.toast(message, "error");
 			} else {
 				dialog.toast("Generation stopped");
 			}
@@ -463,7 +485,16 @@ export function ChatScreen({
 	);
 
 	return (
-		<KeyboardAvoidingView style={[styles.root, { backgroundColor: theme.background }]} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+		<KeyboardAvoidingView
+			style={[
+				styles.root,
+				{
+					backgroundColor: theme.background,
+					paddingBottom: Platform.OS === "android" ? keyboardHeight : 0,
+				},
+			]}
+			behavior={Platform.OS === "ios" ? "padding" : undefined}
+		>
 			<FlatList
 				ref={listRef}
 				data={chat?.messages ?? []}
@@ -472,6 +503,7 @@ export function ChatScreen({
 				contentContainerStyle={styles.list}
 				onScroll={handleScroll}
 				scrollEventThrottle={64}
+				keyboardShouldPersistTaps="handled"
 				ListFooterComponent={
 					sending ? (
 						<View style={styles.assistantBlock}>
@@ -481,6 +513,32 @@ export function ChatScreen({
 								<Text style={{ color: theme.textMuted, fontSize: 13, fontStyle: "italic" }}>Thinking…</Text>
 							)}
 						</View>
+					) : lastError ? (
+						<View style={[styles.errorCard, { backgroundColor: theme.surface, borderColor: theme.error }]}>
+							<Text style={{ color: theme.error, fontSize: 12, lineHeight: 17 }}>{lastError.message}</Text>
+							<View style={{ flexDirection: "row", gap: 8, marginTop: 8 }}>
+								<Pressable
+									onPress={() => {
+										const t = lastError.retryText;
+										setLastError(null);
+										void sendTurn(t);
+									}}
+									style={[styles.errorBtn, { backgroundColor: theme.primaryBg }]}
+								>
+									<RotateCcw color={theme.primaryFg} size={12} />
+									<Text style={{ color: theme.primaryFg, fontSize: 12, fontWeight: "600" }}>Retry</Text>
+								</Pressable>
+								{onOpenSettings && (
+									<Pressable
+										onPress={onOpenSettings}
+										style={[styles.errorBtn, { borderWidth: 1, borderColor: theme.border, backgroundColor: theme.background }]}
+									>
+										<Settings2 color={theme.text} size={12} />
+										<Text style={{ color: theme.text, fontSize: 12, fontWeight: "600" }}>Fix Model / Key</Text>
+									</Pressable>
+								)}
+							</View>
+						</View>
 					) : undefined
 				}
 				ListEmptyComponent={
@@ -489,6 +547,19 @@ export function ChatScreen({
 					</Text>
 				}
 			/>
+
+			{showScrollDown && (
+				<Pressable
+					onPress={() => {
+						isNearBottomRef.current = true;
+						setShowScrollDown(false);
+						listRef.current?.scrollToEnd({ animated: true });
+					}}
+					style={[styles.scrollDownBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
+				>
+					<ArrowDown color={theme.text} size={16} />
+				</Pressable>
+			)}
 
 			<View style={styles.composerOuter}>
 				<View style={[styles.composerCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -509,9 +580,22 @@ export function ChatScreen({
 						style={[styles.input, { color: theme.text }]}
 					/>
 					<View style={styles.composerBar}>
-						<Pressable onPress={openAttachMenu} style={styles.attachBtn} hitSlop={8}>
-							<ImagePlus color={theme.textMuted} size={18} />
-						</Pressable>
+						<View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+							<Pressable onPress={openAttachMenu} style={styles.attachBtn} hitSlop={8}>
+								<ImagePlus color={theme.textMuted} size={18} />
+							</Pressable>
+							{onOpenSettings && modelLabel ? (
+								<Pressable
+									onPress={onOpenSettings}
+									style={[styles.modelChip, { borderColor: theme.hairline, backgroundColor: theme.background }]}
+									hitSlop={4}
+								>
+									<Text style={{ color: theme.textMuted, fontSize: 10, fontWeight: "600" }} numberOfLines={1}>
+										{modelLabel}
+									</Text>
+								</Pressable>
+							) : null}
+						</View>
 						{sending ? (
 							<Pressable onPress={handleStop} style={[styles.sendBtn, { backgroundColor: theme.error }]}>
 								<Square color="#ffffff" size={12} fill="#ffffff" />
@@ -571,6 +655,10 @@ const styles = StyleSheet.create({
 	thumbRemove: { position: "absolute", left: 38, top: -4, width: 20, height: 20, borderRadius: 99, alignItems: "center", justifyContent: "center" },
 	input: { minHeight: 38, maxHeight: 110, fontSize: 15, lineHeight: 21, paddingVertical: 2 },
 	composerBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 6 },
+	modelChip: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4, maxWidth: 180 },
+	errorCard: { borderWidth: 1, borderRadius: 10, padding: 12, marginTop: 4 },
+	errorBtn: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 6 },
+	scrollDownBtn: { position: "absolute", right: 16, bottom: 104, width: 34, height: 34, borderRadius: 99, borderWidth: 1, alignItems: "center", justifyContent: "center" },
 	attachBtn: { padding: 6 },
 	sendBtn: { width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center" },
 });

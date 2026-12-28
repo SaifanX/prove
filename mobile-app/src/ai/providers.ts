@@ -21,6 +21,13 @@ export interface AiTurnOutput {
 	extractedNodes: ExtractedNodeCandidate[];
 }
 
+export interface ProviderTestResult {
+	ok: boolean;
+	model: string;
+	latencyMs?: number;
+	error?: string;
+}
+
 const TEACH_SYSTEM = `You are LearnHarness, an adaptive tutor using Measure -> Plan -> Teach:
 1. First probe what the learner already knows before explaining.
 2. Build one clear reasoning step at a time. Ask for their thinking rather than giving away answers prematurely.
@@ -76,14 +83,67 @@ function parseStructuredOutput(raw: string): AiTurnOutput {
 	};
 }
 
+function parseErrorBody(status: number, text: string): string {
+	if (!text) return `Provider error (HTTP ${status})`;
+	try {
+		const j = JSON.parse(text) as { error?: { message?: string } | string; message?: string };
+		if (typeof j.error === "string") return `HTTP ${status}: ${j.error}`;
+		if (j.error?.message) return `HTTP ${status}: ${j.error.message}`;
+		if (j.message) return `HTTP ${status}: ${j.message}`;
+	} catch { /* raw text */ }
+	return `HTTP ${status}: ${text.slice(0, 180)}`;
+}
+
+export function normalizeCustomBaseUrl(raw: string): string {
+	const cleaned = raw.trim().replace(/\/+$/, "");
+	if (!cleaned) return "";
+	if (/\/chat\/completions$/i.test(cleaned)) {
+		return cleaned.replace(/\/chat\/completions$/i, "");
+	}
+	return cleaned;
+}
+
+export function getActiveModelLabel(config: ProviderConfig): string {
+	switch (config.activeProvider) {
+		case "gemini":
+			return config.geminiModel.trim() || "gemini-2.5-flash";
+		case "openai":
+			return config.openaiModel.trim() || "gpt-4o-mini";
+		case "anthropic":
+			return config.anthropicModel.trim() || "claude-sonnet-4-20250514";
+		case "custom":
+			return config.customModel.trim() || "Custom model";
+	}
+}
+
+/** Non-streaming fetch fallback for Android devices where XHR streaming errors. */
+async function postJsonFallback(
+	url: string,
+	headers: Record<string, string>,
+	body: Record<string, unknown>,
+	extractNonStream: (json: Record<string, unknown>) => string,
+): Promise<string> {
+	const nonStreamBody = { ...body };
+	if ("stream" in nonStreamBody) nonStreamBody.stream = false;
+	const res = await fetch(url, {
+		method: "POST",
+		headers,
+		body: JSON.stringify(nonStreamBody),
+	});
+	const raw = await res.text();
+	if (!res.ok) throw new Error(parseErrorBody(res.status, raw));
+	const json = JSON.parse(raw) as Record<string, unknown>;
+	return extractNonStream(json);
+}
+
 /**
- * React-Native-safe SSE streaming via XMLHttpRequest `onprogress`.
- * Returns the full accumulated text if SSE deltas arrived, otherwise parses JSON response.
+ * React-Native-safe SSE streaming via XMLHttpRequest `onprogress`,
+ * with automatic error surface + non-streaming fetch fallback.
  */
 function postSse(
 	url: string,
 	headers: Record<string, string>,
-	body: unknown,
+	body: Record<string, unknown>,
 	extractDelta: (json: Record<string, unknown>) => string,
 	extractNonStream: (json: Record<string, unknown>) => string,
 	onToken?: (visibleTextSoFar: string) => void,
@@ -92,6 +152,7 @@ function postSse(
 	return new Promise((resolve, reject) => {
 		const xhr = new XMLHttpRequest();
 		xhr.open("POST", url);
+		xhr.timeout = 45_000;
 		for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
 		if (signal) {
 			signal.onAbort = () => {
@@ -132,24 +193,21 @@ function postSse(
 
 		xhr.onprogress = () => {
 			if (xhr.status >= 400) return;
-			const chunk = xhr.responseText.slice(seen);
-			seen = xhr.responseText.length;
-			if (chunk) consumeChunk(chunk);
+			try {
+				const chunk = xhr.responseText.slice(seen);
+				seen = xhr.responseText.length;
+				if (chunk) consumeChunk(chunk);
+			} catch { /* ignore partial responseText read on Hermes */ }
 		};
 
 		xhr.onload = () => {
-			const tail = xhr.responseText.slice(seen);
+			const tail = (xhr.responseText || "").slice(seen);
 			if (tail) consumeChunk(tail + "\n");
 			if (xhr.status < 200 || xhr.status >= 300) {
-				try {
-					const errJson = JSON.parse(xhr.responseText) as { error?: { message?: string } };
-					reject(new Error(errJson.error?.message ?? `Provider error (${xhr.status})`));
-				} catch {
-					reject(new Error(`Provider error (${xhr.status})`));
-				}
+				reject(new Error(parseErrorBody(xhr.status, xhr.responseText)));
 				return;
 			}
-			if (sawSse) {
+			if (sawSse && accumulated.trim()) {
 				resolve(accumulated);
 				return;
 			}
@@ -157,10 +215,11 @@ function postSse(
 				const json = JSON.parse(xhr.responseText) as Record<string, unknown>;
 				resolve(extractNonStream(json));
 			} catch {
-				resolve(xhr.responseText);
+				resolve(accumulated || xhr.responseText);
 			}
 		};
 
+		xhr.ontimeout = () => reject(new Error("Request timed out (45s). Check your model or connection."));
 		xhr.onerror = () => reject(new Error("Network error reaching AI provider."));
 		xhr.send(JSON.stringify(body));
 	});
@@ -171,15 +230,19 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 	const msgs = [
 		...input.history.slice(-16).map((m) => ({
 			role: m.role,
-			text: m.thinking ? `${m.text}\n[Learner thinking: ${m.thinking}${typeof m.confidence === "number" ? `, confidence ${m.confidence}%` : ""}]` : m.text,
+			text: m.thinking
+				? `${m.text}\n[Learner thinking: ${m.thinking}${typeof m.confidence === "number" ? `, confidence ${m.confidence}%` : ""}]`
+				: m.text,
 		})),
 		{ role: "user" as const, text: input.userText },
 	];
 
 	if (config.activeProvider === "gemini") {
-		if (!config.geminiKey.trim()) throw new Error("Add your Gemini API key in Settings.");
+		const key = config.geminiKey.trim();
+		if (!key) throw new Error("Add your Gemini API key in Settings.");
 		const model = config.geminiModel.trim() || "gemini-2.5-flash";
-		const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(config.geminiKey.trim())}`;
+		const sseUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(key)}`;
+		const fallbackUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
 		const contents = msgs.map((m, i) => {
 			const parts: Record<string, unknown>[] = [{ text: m.text }];
 			if (i === msgs.length - 1 && input.imageBase64) {
@@ -187,25 +250,27 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 			}
 			return { role: m.role === "assistant" ? "model" : "user", parts };
 		});
+		const body = { system_instruction: { parts: [{ text: system }] }, contents };
 		const extract = (data: Record<string, unknown>) => {
 			const cands = data.candidates as { content?: { parts?: { text?: string }[] } }[] | undefined;
 			return cands?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
 		};
-		const reply = await postSse(
-			url,
-			{ "Content-Type": "application/json" },
-			{ system_instruction: { parts: [{ text: system }] }, contents },
-			extract,
-			extract,
-			input.onToken,
-			input.signal,
-		);
-		return parseStructuredOutput(reply);
+		try {
+			const reply = await postSse(sseUrl, { "Content-Type": "application/json" }, body, extract, extract, input.onToken, input.signal);
+			return parseStructuredOutput(reply);
+		} catch (err) {
+			if (input.signal?.aborted) throw err;
+			const msg = err instanceof Error ? err.message : "";
+			if (/HTTP 4\d\d/.test(msg)) throw err;
+			const reply = await postJsonFallback(fallbackUrl, { "Content-Type": "application/json" }, body, extract);
+			return parseStructuredOutput(reply);
+		}
 	}
 
 	if (config.activeProvider === "anthropic") {
-		if (!config.anthropicKey.trim()) throw new Error("Add your Anthropic API key in Settings.");
-		const model = config.anthropicModel.trim() || "claude-3-5-sonnet-latest";
+		const key = config.anthropicKey.trim();
+		if (!key) throw new Error("Add your Anthropic API key in Settings.");
+		const model = config.anthropicModel.trim() || "claude-sonnet-4-20250514";
 		const messages = msgs.map((m, i) => {
 			if (i === msgs.length - 1 && input.imageBase64) {
 				return {
@@ -218,34 +283,38 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 			}
 			return { role: m.role, content: m.text };
 		});
-		const reply = await postSse(
-			"https://api.anthropic.com/v1/messages",
-			{
-				"Content-Type": "application/json",
-				"x-api-key": config.anthropicKey.trim(),
-				"anthropic-version": "2023-06-01",
-			},
-			{ model, max_tokens: 1024, stream: true, system, messages },
-			(data) => {
-				if (data.type === "content_block_delta") {
-					const delta = data.delta as { text?: string } | undefined;
-					return delta?.text ?? "";
-				}
-				return "";
-			},
-			(data) => {
-				const content = data.content as { type?: string; text?: string }[] | undefined;
-				return content?.filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n") ?? "";
-			},
-			input.onToken,
-			input.signal,
-		);
-		return parseStructuredOutput(reply);
+		const headers = {
+			"Content-Type": "application/json",
+			"x-api-key": key,
+			"anthropic-version": "2023-06-01",
+		};
+		const body = { model, max_tokens: 1024, stream: true, system, messages };
+		const extractDelta = (data: Record<string, unknown>) => {
+			if (data.type === "content_block_delta") {
+				const delta = data.delta as { text?: string } | undefined;
+				return delta?.text ?? "";
+			}
+			return "";
+		};
+		const extractNonStream = (data: Record<string, unknown>) => {
+			const content = data.content as { type?: string; text?: string }[] | undefined;
+			return content?.filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n") ?? "";
+		};
+		try {
+			const reply = await postSse("https://api.anthropic.com/v1/messages", headers, body, extractDelta, extractNonStream, input.onToken, input.signal);
+			return parseStructuredOutput(reply);
+		} catch (err) {
+			if (input.signal?.aborted) throw err;
+			const msg = err instanceof Error ? err.message : "";
+			if (/HTTP 4\d\d/.test(msg)) throw err;
+			const reply = await postJsonFallback("https://api.anthropic.com/v1/messages", headers, body, extractNonStream);
+			return parseStructuredOutput(reply);
+		}
 	}
 
 	const isCustom = config.activeProvider === "custom";
 	const apiKey = (isCustom ? config.customKey : config.openaiKey).trim();
-	const baseUrl = isCustom ? config.customBaseUrl.trim().replace(/\/+$/, "") : "https://api.openai.com/v1";
+	const baseUrl = isCustom ? normalizeCustomBaseUrl(config.customBaseUrl) : "https://api.openai.com/v1";
 	const model = (isCustom ? config.customModel : config.openaiModel).trim() || (isCustom ? "" : "gpt-4o-mini");
 
 	if (!baseUrl) throw new Error("Enter a custom OpenAI-compatible base URL in Settings.");
@@ -271,20 +340,92 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 	const headers: Record<string, string> = { "Content-Type": "application/json" };
 	if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
-	const reply = await postSse(
-		`${baseUrl}/chat/completions`,
-		headers,
-		{ model, stream: true, messages },
-		(data) => {
-			const choices = data.choices as { delta?: { content?: string } }[] | undefined;
-			return choices?.[0]?.delta?.content ?? "";
-		},
-		(data) => {
-			const choices = data.choices as { message?: { content?: string } }[] | undefined;
-			return choices?.[0]?.message?.content ?? "";
-		},
-		input.onToken,
-		input.signal,
-	);
-	return parseStructuredOutput(reply);
+	const body = { model, stream: true, messages };
+	const extractDelta = (data: Record<string, unknown>) => {
+		const choices = data.choices as { delta?: { content?: string } }[] | undefined;
+		return choices?.[0]?.delta?.content ?? "";
+	};
+	const extractNonStream = (data: Record<string, unknown>) => {
+		const choices = data.choices as { message?: { content?: string } }[] | undefined;
+		return choices?.[0]?.message?.content ?? "";
+	};
+	try {
+		const reply = await postSse(`${baseUrl}/chat/completions`, headers, body, extractDelta, extractNonStream, input.onToken, input.signal);
+		return parseStructuredOutput(reply);
+	} catch (err) {
+		if (input.signal?.aborted) throw err;
+		const msg = err instanceof Error ? err.message : "";
+		if (/HTTP 4\d\d/.test(msg)) throw err;
+		const reply = await postJsonFallback(`${baseUrl}/chat/completions`, headers, body, extractNonStream);
+		return parseStructuredOutput(reply);
+	}
+}
+
+/** Query available models directly from the configured provider API. */
+export async function listProviderModels(config: ProviderConfig): Promise<string[]> {
+	if (config.activeProvider === "gemini") {
+		const key = config.geminiKey.trim();
+		if (!key) throw new Error("Enter your Gemini API key first.");
+		const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
+		const raw = await res.text();
+		if (!res.ok) throw new Error(parseErrorBody(res.status, raw));
+		const data = JSON.parse(raw) as { models?: { name?: string; supportedGenerationMethods?: string[] }[] };
+		return (data.models ?? [])
+			.filter((m) => m.name && (m.supportedGenerationMethods ?? []).includes("generateContent"))
+			.map((m) => m.name!.replace(/^models\//, ""))
+			.filter((id) => !id.includes("embedding") && !id.includes("aqa"))
+			.slice(0, 20);
+	}
+
+	if (config.activeProvider === "anthropic") {
+		const key = config.anthropicKey.trim();
+		if (!key) throw new Error("Enter your Anthropic API key first.");
+		const res = await fetch("https://api.anthropic.com/v1/models", {
+			headers: { "x-api-key": key, "anthropic-version": "2023-06-01" },
+		});
+		const raw = await res.text();
+		if (!res.ok) throw new Error(parseErrorBody(res.status, raw));
+		const data = JSON.parse(raw) as { data?: { id?: string }[] };
+		return (data.data ?? []).map((m) => m.id ?? "").filter(Boolean).slice(0, 20);
+	}
+
+	const isCustom = config.activeProvider === "custom";
+	const apiKey = (isCustom ? config.customKey : config.openaiKey).trim();
+	const baseUrl = isCustom ? normalizeCustomBaseUrl(config.customBaseUrl) : "https://api.openai.com/v1";
+	if (!baseUrl) throw new Error("Enter a base URL first.");
+	if (!isCustom && !apiKey) throw new Error("Enter your OpenAI API key first.");
+	const headers: Record<string, string> = {};
+	if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+	const res = await fetch(`${baseUrl}/models`, { headers });
+	const raw = await res.text();
+	if (!res.ok) throw new Error(parseErrorBody(res.status, raw));
+	const data = JSON.parse(raw) as { data?: { id?: string }[] };
+	return (data.data ?? [])
+		.map((m) => m.id ?? "")
+		.filter((id) => id && !id.includes("embedding") && !id.includes("whisper") && !id.includes("tts") && !id.includes("dall-e"))
+		.slice(0, 25);
+}
+
+/** Send a tiny ping to verify the key + model actually work right now. */
+export async function testProviderConnection(config: ProviderConfig): Promise<ProviderTestResult> {
+	const model = getActiveModelLabel(config);
+	const start = Date.now();
+	try {
+		const res = await callAiProvider(config, {
+			kind: "practice",
+			history: [],
+			userText: "Reply with just: OK",
+		});
+		return {
+			ok: Boolean(res.text),
+			model,
+			latencyMs: Date.now() - start,
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			model,
+			error: err instanceof Error ? err.message : "Connection failed.",
+		};
+	}
 }
