@@ -1,0 +1,53 @@
+import * as SecureStore from "expo-secure-store";
+import type { DesktopSyncConfig, ProviderConfig } from "../types";
+
+const PROVIDER_KEY = "lh_provider_config_v1";
+const SYNC_KEY = "lh_desktop_sync_v1";
+
+export const DEFAULT_PROVIDER_CONFIG: ProviderConfig = {
+	activeProvider: "gemini",
+	geminiKey: "",
+	geminiModel: "gemini-2.5-flash",
+	openaiKey: "",
+	openaiModel: "gpt-4o-mini",
+	anthropicKey: "",
+	anthropicModel: "claude-3-5-sonnet-latest",
+	customBaseUrl: "",
+	customKey: "",
+	customModel: "",
+};
+
+export const DEFAULT_SYNC_CONFIG: DesktopSyncConfig = {
+	serverUrl: "http://192.168.0.100:3456",
+	deviceToken: null,
+	deviceName: null,
+	lastSyncedAt: null,
+};
+
+export async function loadProviderConfig(): Promise<ProviderConfig> {
+	try {
+		const raw = await SecureStore.getItemAsync(PROVIDER_KEY);
+		if (!raw) return DEFAULT_PROVIDER_CONFIG;
+		return { ...DEFAULT_PROVIDER_CONFIG, ...(JSON.parse(raw) as Partial<ProviderConfig>) };
+	} catch {
+		return DEFAULT_PROVIDER_CONFIG;
+	}
+}
+
+export async function saveProviderConfig(config: ProviderConfig): Promise<void> {
+	await SecureStore.setItemAsync(PROVIDER_KEY, JSON.stringify(config));
+}
+
+export async function loadSyncConfig(): Promise<DesktopSyncConfig> {
+	try {
+		const raw = await SecureStore.getItemAsync(SYNC_KEY);
+		if (!raw) return DEFAULT_SYNC_CONFIG;
+		return { ...DEFAULT_SYNC_CONFIG, ...(JSON.parse(raw) as Partial<DesktopSyncConfig>) };
+	} catch {
+		return DEFAULT_SYNC_CONFIG;
+	}
+}
+
+export async function saveSyncConfig(config: DesktopSyncConfig): Promise<void> {
+	await SecureStore.setItemAsync(SYNC_KEY, JSON.stringify(config));
+}

@@ -194,7 +194,7 @@ export function CompanionSection({
 			<SettingsGroup label="Pair Device" testid="companion-pair-group">
 				<div className="flex flex-wrap items-center justify-between gap-3">
 					<p className="text-xs text-muted-foreground">
-						Generate a 5-minute pairing code to connect the Android app or mobile browser.
+						Scan with your <strong>phone camera</strong> for the mobile web app, or scan inside the <strong>LearnHarness Android app</strong> to pair &amp; two-way sync automatically.
 					</p>
 					<Button
 						type="button"

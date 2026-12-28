@@ -1,0 +1,510 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+	ActivityIndicator,
+	FlatList,
+	Image,
+	KeyboardAvoidingView,
+	Platform,
+	Pressable,
+	StyleSheet,
+	Text,
+	TextInput,
+	View,
+} from "react-native";
+import * as ImagePicker from "expo-image-picker";
+import { ArrowUp, ImagePlus, X } from "lucide-react-native";
+import { addMessage, createChat, getChatWithMessages, makeId, renameChat, saveFlashcard, upsertGraphNode } from "../db/store";
+import { callAiProvider } from "../ai/providers";
+import { loadProviderConfig } from "../lib/secure-config";
+import { useTheme } from "../theme/themes";
+import { useDialog } from "../components/DialogProvider";
+import { MarkdownText } from "../components/MarkdownText";
+import type { StructuredQuestion, SyncChat, SyncMessage } from "../types";
+
+const CONFIDENCE_STOPS = [0, 25, 50, 75, 100] as const;
+
+function QuestionCard({
+	q,
+	onSubmitAnswer,
+	disabled,
+}: {
+	q: StructuredQuestion;
+	onSubmitAnswer: (summary: string, thinking?: string, confidence?: number) => void;
+	disabled: boolean;
+}) {
+	const { theme } = useTheme();
+	const [picked, setPicked] = useState<number | null>(null);
+	const [dontKnow, setDontKnow] = useState(false);
+	const [confidence, setConfidence] = useState<number>(50);
+	const [thinking, setThinking] = useState("");
+	const [submitted, setSubmitted] = useState(false);
+
+	const canSubmit = !disabled && !submitted && (dontKnow || picked !== null || (!q.options?.length && thinking.trim().length > 0));
+
+	const handleSubmit = () => {
+		if (!canSubmit) return;
+		setSubmitted(true);
+		const chosen = dontKnow
+			? "I don't know"
+			: picked !== null && q.options?.[picked]
+				? q.options[picked]!
+				: thinking.trim();
+		const text = dontKnow ? "I don't know." : `Answer: ${chosen}`;
+		onSubmitAnswer(text, thinking.trim() || undefined, dontKnow ? undefined : confidence);
+	};
+
+	return (
+		<View style={[styles.qCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+			<Text style={[styles.qLabel, { color: theme.textMuted }]}>{q.type.toUpperCase()}</Text>
+			<Text style={[styles.qText, { color: theme.text }]}>{q.question}</Text>
+
+			{q.options?.map((opt, idx) => {
+				const selected = !dontKnow && picked === idx;
+				const isCorrect = q.correctIndex === idx;
+				const showVerdict = submitted && q.correctIndex !== undefined;
+				const borderColor = showVerdict && isCorrect
+					? theme.success
+					: showVerdict && selected && !isCorrect
+						? theme.error
+						: selected
+							? theme.text
+							: theme.hairline;
+				return (
+					<Pressable
+						key={idx}
+						disabled={submitted}
+						onPress={() => {
+							setDontKnow(false);
+							setPicked(idx);
+						}}
+						style={[styles.qOption, { borderColor, backgroundColor: selected ? theme.surfaceAlt : theme.background }]}
+					>
+						<Text style={[styles.qOptionText, { color: theme.text }]}>{opt}</Text>
+					</Pressable>
+				);
+			})}
+
+			{q.options && q.options.length > 0 && (
+				<Pressable
+					disabled={submitted}
+					onPress={() => {
+						setDontKnow((v) => !v);
+						setPicked(null);
+					}}
+					style={[
+						styles.qOption,
+						{
+							borderStyle: "dashed",
+							borderColor: dontKnow ? theme.text : theme.hairline,
+							backgroundColor: dontKnow ? theme.surfaceAlt : "transparent",
+						},
+					]}
+				>
+					<Text style={[styles.qOptionText, { color: dontKnow ? theme.text : theme.textMuted }]}>
+						I don&apos;t know
+					</Text>
+				</Pressable>
+			)}
+
+			{/* Confidence Stops */}
+			{!dontKnow && q.options && q.options.length > 0 && (
+				<View style={styles.confWrap}>
+					<Text style={[styles.confLabel, { color: theme.textMuted }]}>CONFIDENCE · {confidence}%</Text>
+					<View style={styles.confRow}>
+						{CONFIDENCE_STOPS.map((stop) => {
+							const active = confidence === stop;
+							return (
+								<Pressable
+									key={stop}
+									disabled={submitted}
+									onPress={() => setConfidence(stop)}
+									style={[
+										styles.confStop,
+										{
+											borderColor: active ? theme.text : theme.hairline,
+											backgroundColor: active ? theme.primaryBg : theme.background,
+										},
+									]}
+								>
+									<Text style={{ fontSize: 11, fontWeight: "600", color: active ? theme.primaryFg : theme.textMuted }}>
+										{stop}%
+									</Text>
+								</Pressable>
+							);
+						})}
+					</View>
+				</View>
+			)}
+
+			{/* Your thinking */}
+			{!submitted && (
+				<TextInput
+					value={thinking}
+					onChangeText={setThinking}
+					placeholder={q.options?.length ? "Your thinking (why this answer?)…" : "Type your answer & reasoning…"}
+					placeholderTextColor={theme.textMuted}
+					multiline
+					style={[styles.thinkingInput, { backgroundColor: theme.background, borderColor: theme.hairline, color: theme.text }]}
+				/>
+			)}
+
+			{!submitted && (
+				<Pressable
+					disabled={!canSubmit}
+					onPress={handleSubmit}
+					style={[
+						styles.submitBtn,
+						{ backgroundColor: canSubmit ? theme.primaryBg : theme.hairline },
+					]}
+				>
+					<Text style={{ color: canSubmit ? theme.primaryFg : theme.textMuted, fontSize: 13, fontWeight: "600" }}>
+						Submit answer
+					</Text>
+				</Pressable>
+			)}
+
+			{submitted && q.explanation ? (
+				<View style={[styles.qExplainBox, { borderTopColor: theme.hairline }]}>
+					<Text style={[styles.qExplainLabel, { color: theme.textMuted }]}>WHY</Text>
+					<MarkdownText content={q.explanation} />
+				</View>
+			) : null}
+		</View>
+	);
+}
+
+export function ChatScreen({
+	chatId,
+	draftKind = "teach",
+	onCreated,
+	onTitleChange,
+}: {
+	chatId: string | null;
+	draftKind?: "teach" | "practice";
+	onCreated?: (newChatId: string) => void;
+	onTitleChange?: () => void;
+}) {
+	const { theme } = useTheme();
+	const dialog = useDialog();
+	const [chat, setChat] = useState<SyncChat | null>(null);
+	const [input, setInput] = useState("");
+	const [sending, setSending] = useState(false);
+	const [streamingText, setStreamingText] = useState("");
+	const [image, setImage] = useState<{ uri: string; base64: string; mime: string } | null>(null);
+	const listRef = useRef<FlatList<SyncMessage> | null>(null);
+
+	useEffect(() => {
+		if (streamingText) {
+			listRef.current?.scrollToEnd({ animated: false });
+		}
+	}, [streamingText]);
+
+	useEffect(() => {
+		if (!chatId) {
+			setChat({
+				id: "__draft__",
+				title: draftKind === "practice" ? "Practice Session" : "New Lesson",
+				kind: draftKind,
+				createdAt: new Date().toISOString(),
+				updatedAt: new Date().toISOString(),
+				messages: [],
+			});
+			return;
+		}
+		void getChatWithMessages(chatId).then(setChat);
+	}, [chatId, draftKind]);
+
+	const openAttachMenu = () => {
+		dialog.actionSheet({
+			title: "Attach photo",
+			actions: [
+				{
+					label: "Take photo (Camera)",
+					onPress: async () => {
+						const perm = await ImagePicker.requestCameraPermissionsAsync();
+						if (!perm.granted) {
+							dialog.toast("Allow camera access in Android settings", "error");
+							return;
+						}
+						const res = await ImagePicker.launchCameraAsync({ quality: 0.8, base64: true });
+						const asset = res.assets?.[0];
+						if (!res.canceled && asset?.base64) {
+							setImage({ uri: asset.uri, base64: asset.base64, mime: asset.mimeType || "image/jpeg" });
+						}
+					},
+				},
+				{
+					label: "Choose from photo library",
+					onPress: async () => {
+						const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+						if (!perm.granted) {
+							dialog.toast("Allow photo library access in Android settings", "error");
+							return;
+						}
+						const res = await ImagePicker.launchImageLibraryAsync({
+							mediaTypes: ["images"],
+							quality: 0.8,
+							base64: true,
+						});
+						const asset = res.assets?.[0];
+						if (!res.canceled && asset?.base64) {
+							setImage({ uri: asset.uri, base64: asset.base64, mime: asset.mimeType || "image/jpeg" });
+						}
+					},
+				},
+			],
+		});
+	};
+
+	const sendTurn = async (textToSend: string, thinking?: string, confidence?: number) => {
+		if (!chat || sending) return;
+		setSending(true);
+		const attached = image;
+		setImage(null);
+
+		try {
+			// Lazily create the SQLite chat ONLY when the first message is sent!
+			let active = chat;
+			if (active.id === "__draft__") {
+				const initialTitle = textToSend ? textToSend.slice(0, 42).trim() : (active.kind === "practice" ? "Practice Session" : "New Lesson");
+				active = await createChat(initialTitle, active.kind);
+				onCreated?.(active.id);
+				onTitleChange?.();
+			}
+
+			const userMsg = await addMessage(active.id, {
+				role: "user",
+				text: textToSend || "[Attached image]",
+				thinking,
+				confidence,
+			});
+			const nextMessages = [...active.messages, userMsg];
+			let nextTitle = active.title;
+			if (active.messages.length === 0 && (active.title === "New Lesson" || active.title === "Practice Session") && textToSend) {
+				nextTitle = textToSend.slice(0, 42).trim();
+				await renameChat(active.id, nextTitle);
+				onTitleChange?.();
+			}
+			setChat({ ...active, title: nextTitle, messages: nextMessages });
+
+			const cfg = await loadProviderConfig();
+			const promptWithReasoning = thinking
+				? `${textToSend}\nThinking: ${thinking}${typeof confidence === "number" ? ` (Confidence: ${confidence}%)` : ""}`
+				: textToSend || "Help me understand this image.";
+
+			setStreamingText("");
+			const reply = await callAiProvider(cfg, {
+				kind: active.kind,
+				history: active.messages,
+				userText: promptWithReasoning,
+				imageBase64: attached?.base64,
+				imageMime: attached?.mime,
+				onToken: (partial) => setStreamingText(partial),
+			});
+			setStreamingText("");
+
+			const aiMsg = await addMessage(active.id, {
+				role: "assistant",
+				text: reply.text,
+				questionJson: reply.question ? JSON.stringify(reply.question) : undefined,
+			});
+			setChat((prev) => (prev ? { ...prev, messages: [...prev.messages, aiMsg] } : prev));
+
+			// Automatically persist any extracted concepts into the local Knowledge Graph
+			if (reply.extractedNodes.length > 0) {
+				for (const cand of reply.extractedNodes) {
+					await upsertGraphNode({ name: cand.name, statement: cand.statement, sessionId: active.id });
+				}
+				onTitleChange?.();
+				dialog.toast(`+${reply.extractedNodes.length} added to Knowledge Graph`, "success");
+			}
+		} catch (err) {
+			const message = err instanceof Error ? err.message : "Could not reach AI provider.";
+			dialog.toast(`${message} (saved locally)`, "error");
+		} finally {
+			setStreamingText("");
+			setSending(false);
+		}
+	};
+
+	const handleSendComposer = () => {
+		const text = input.trim();
+		if ((!text && !image) || sending) return;
+		setInput("");
+		void sendTurn(text);
+	};
+
+	const renderMessage = ({ item }: { item: SyncMessage }) => {
+		let parsedQ: StructuredQuestion | null = null;
+		if (item.questionJson) {
+			try {
+				parsedQ = JSON.parse(item.questionJson) as StructuredQuestion;
+			} catch {
+				parsedQ = null;
+			}
+		}
+		if (item.role === "user") {
+			return (
+				<View style={[styles.userBubble, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+					<Text style={[styles.userText, { color: theme.text }]}>{item.text}</Text>
+					{item.thinking ? (
+						<Text style={[styles.userThinking, { color: theme.textMuted }]}>
+							Thinking: {item.thinking}
+							{typeof item.confidence === "number" ? ` · ${item.confidence}%` : ""}
+						</Text>
+					) : undefined}
+				</View>
+			);
+		}
+		return (
+			<Pressable
+				onLongPress={() => {
+					dialog.actionSheet({
+						title: "Tutor message",
+						actions: [
+							{
+								label: "Make Flashcard from this",
+								onPress: async () => {
+									const front = await dialog.prompt({
+										title: "Flashcard question (front)",
+										initialValue: chat?.title ? `About ${chat.title}:` : "",
+										placeholder: "Question prompt…",
+										confirmLabel: "Save Card",
+									});
+									if (!front?.trim()) return;
+									const now = new Date().toISOString();
+									await saveFlashcard({
+										id: makeId("fc"),
+										deck: chat?.title || "General",
+										front: front.trim(),
+										back: item.text.slice(0, 600),
+										dueAt: now,
+										intervalDays: 0,
+										ease: 2.5,
+										reps: 0,
+										lapses: 0,
+										updatedAt: now,
+									});
+									dialog.toast("Saved to Flashcards", "success");
+								},
+							},
+						],
+					});
+				}}
+				style={styles.assistantBlock}
+			>
+				<MarkdownText content={item.text} />
+				{parsedQ && (
+					<QuestionCard
+						q={parsedQ}
+						disabled={sending}
+						onSubmitAnswer={(summary, thinking, conf) => void sendTurn(summary, thinking, conf)}
+					/>
+				)}
+			</Pressable>
+		);
+	};
+
+	return (
+		<KeyboardAvoidingView style={[styles.root, { backgroundColor: theme.background }]} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+			<FlatList
+				ref={listRef}
+				data={chat?.messages ?? []}
+				keyExtractor={(m) => m.id}
+				renderItem={renderMessage}
+				contentContainerStyle={styles.list}
+				onContentSizeChange={() => {
+					if (sending) listRef.current?.scrollToEnd({ animated: false });
+				}}
+				ListFooterComponent={
+					sending ? (
+						<View style={styles.assistantBlock}>
+							{streamingText ? (
+								<MarkdownText content={streamingText} />
+							) : (
+								<Text style={{ color: theme.textMuted, fontSize: 13, fontStyle: "italic" }}>Thinking…</Text>
+							)}
+						</View>
+					) : undefined
+				}
+				ListEmptyComponent={
+					<Text style={[styles.empty, { color: theme.textMuted }]}>
+						Ask what you want to understand. Everything is saved locally on your phone.
+					</Text>
+				}
+			/>
+
+			<View style={styles.composerOuter}>
+				<View style={[styles.composerCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+					{image && (
+						<View style={styles.thumbRow}>
+							<Image source={{ uri: image.uri }} style={styles.thumb} />
+							<Pressable onPress={() => setImage(null)} style={[styles.thumbRemove, { backgroundColor: theme.background }]}>
+								<X color={theme.text} size={12} />
+							</Pressable>
+						</View>
+					)}
+					<TextInput
+						value={input}
+						onChangeText={setInput}
+						placeholder={image ? "Ask about this photo…" : "Message…"}
+						placeholderTextColor={theme.textMuted}
+						multiline
+						style={[styles.input, { color: theme.text }]}
+					/>
+					<View style={styles.composerBar}>
+						<Pressable onPress={openAttachMenu} style={styles.attachBtn} hitSlop={8}>
+							<ImagePlus color={theme.textMuted} size={18} />
+						</Pressable>
+						<Pressable
+							onPress={handleSendComposer}
+							disabled={sending || (!input.trim() && !image)}
+							style={[
+								styles.sendBtn,
+								{ backgroundColor: input.trim() || image ? theme.primaryBg : theme.hairline },
+							]}
+						>
+							{sending ? (
+								<ActivityIndicator color={theme.primaryFg} size="small" />
+							) : (
+								<ArrowUp color={input.trim() || image ? theme.primaryFg : theme.textMuted} size={16} />
+							)}
+						</Pressable>
+					</View>
+				</View>
+			</View>
+		</KeyboardAvoidingView>
+	);
+}
+
+const styles = StyleSheet.create({
+	root: { flex: 1 },
+	list: { paddingHorizontal: 18, paddingTop: 18, paddingBottom: 14, gap: 18 },
+	empty: { textAlign: "center", marginTop: 64, paddingHorizontal: 28, fontSize: 14, lineHeight: 21 },
+	userBubble: { alignSelf: "flex-end", maxWidth: "85%", borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10, gap: 4 },
+	userText: { fontSize: 15, lineHeight: 21 },
+	userThinking: { fontSize: 12, fontStyle: "italic" },
+	assistantBlock: { alignSelf: "stretch", paddingVertical: 2 },
+	qCard: { marginTop: 14, borderWidth: 1, borderRadius: 12, padding: 14, gap: 8 },
+	qLabel: { fontSize: 10, fontWeight: "700", letterSpacing: 1.2 },
+	qText: { fontSize: 15, fontWeight: "600", lineHeight: 22 },
+	qOption: { borderWidth: 1, borderRadius: 9, paddingHorizontal: 12, paddingVertical: 10 },
+	qOptionText: { fontSize: 14 },
+	confWrap: { gap: 6, marginTop: 4 },
+	confLabel: { fontSize: 10, fontWeight: "600", letterSpacing: 1.0 },
+	confRow: { flexDirection: "row", gap: 6 },
+	confStop: { flex: 1, borderWidth: 1, borderRadius: 7, paddingVertical: 6, alignItems: "center" },
+	thinkingInput: { borderWidth: 1, borderRadius: 9, paddingHorizontal: 10, paddingVertical: 8, minHeight: 54, fontSize: 13 },
+	submitBtn: { borderRadius: 9, paddingVertical: 10, alignItems: "center", marginTop: 2 },
+	qExplainBox: { borderTopWidth: 1, paddingTop: 10, marginTop: 4, gap: 4 },
+	qExplainLabel: { fontSize: 10, fontWeight: "700", letterSpacing: 1.2 },
+	composerOuter: { paddingHorizontal: 12, paddingBottom: 12, paddingTop: 4 },
+	composerCard: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 8 },
+	thumbRow: { flexDirection: "row", alignItems: "center", marginBottom: 8 },
+	thumb: { width: 52, height: 52, borderRadius: 8 },
+	thumbRemove: { position: "absolute", left: 38, top: -4, width: 20, height: 20, borderRadius: 99, alignItems: "center", justifyContent: "center" },
+	input: { minHeight: 38, maxHeight: 110, fontSize: 15, lineHeight: 21, paddingVertical: 2 },
+	composerBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 6 },
+	attachBtn: { padding: 6 },
+	sendBtn: { width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center" },
+});

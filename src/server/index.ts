@@ -79,3 +79,4 @@ export { antigravityInstallationResponse } from "./antigravity.ts";
 export * from "./custom-provider.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";
 export * from "./companion.ts";
+export * from "./sync.ts";

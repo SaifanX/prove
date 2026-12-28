@@ -1,0 +1,114 @@
+export type ProviderId = "gemini" | "openai" | "anthropic" | "custom";
+
+export interface SyncMessage {
+	id: string;
+	role: "user" | "assistant";
+	text: string;
+	createdAt: string;
+	questionJson?: string;
+	thinking?: string;
+	confidence?: number;
+}
+
+export interface SyncChat {
+	id: string;
+	title: string;
+	kind: "teach" | "practice";
+	createdAt: string;
+	updatedAt: string;
+	messages: SyncMessage[];
+}
+
+export interface SyncGraphNode {
+	id: string;
+	name: string;
+	statement: string;
+	sessionId?: string;
+	createdAt: string;
+	deleted?: boolean;
+}
+
+export interface SyncGraphChain {
+	id: string;
+	premises: string[];
+	conclusion: string;
+	sessionId?: string;
+	createdAt: string;
+}
+
+export interface SyncFlashcard {
+	id: string;
+	deck: string;
+	front: string;
+	back: string;
+	dueAt: string;
+	intervalDays: number;
+	ease: number;
+	reps: number;
+	lapses: number;
+	updatedAt: string;
+	deleted?: boolean;
+}
+
+export interface SyncBundle {
+	version: 1;
+	exportedAt: string;
+	chats: SyncChat[];
+	nodes: SyncGraphNode[];
+	chains: SyncGraphChain[];
+	flashcards: SyncFlashcard[];
+	deletedChatIds?: string[];
+	deletedNodeIds?: string[];
+}
+
+export interface SyncMergeResult {
+	ok: true;
+	syncedAt: string;
+	chatsMerged: number;
+	messagesAdded: number;
+	nodesMerged: number;
+	chainsMerged: number;
+	flashcardsMerged: number;
+}
+
+export interface StructuredQuestion {
+	type: "quiz" | "explain" | "ask";
+	question: string;
+	options?: string[];
+	correctIndex?: number;
+	explanation?: string;
+}
+
+export interface ProviderConfig {
+	activeProvider: ProviderId;
+	geminiKey: string;
+	geminiModel: string;
+	openaiKey: string;
+	openaiModel: string;
+	anthropicKey: string;
+	anthropicModel: string;
+	customBaseUrl: string;
+	customKey: string;
+	customModel: string;
+}
+
+export interface DesktopSyncConfig {
+	serverUrl: string;
+	deviceToken: string | null;
+	deviceName: string | null;
+	lastSyncedAt: string | null;
+}
+
+export const THEME = {
+	bg: "#0f0f12",
+	card: "#17171c",
+	cardAlt: "#1f1f26",
+	border: "#2a2a33",
+	text: "#f4f4f6",
+	muted: "#9ca3af",
+	accent: "#60a5fa",
+	accentBg: "#1e293b",
+	green: "#4ade80",
+	amber: "#fbbf24",
+	red: "#f87171",
+};

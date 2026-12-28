@@ -1,0 +1,198 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Plus, Search, Trash2, X } from "lucide-react-native";
+import { deleteGraphNode, listGraphChains, listGraphNodes, upsertGraphNode } from "../db/store";
+import { useTheme } from "../theme/themes";
+import { useDialog } from "../components/DialogProvider";
+import { InteractiveGraph } from "../components/InteractiveGraph";
+import type { SyncGraphChain, SyncGraphNode } from "../types";
+
+export function GraphScreen() {
+	const { theme } = useTheme();
+	const dialog = useDialog();
+	const [nodes, setNodes] = useState<SyncGraphNode[]>([]);
+	const [chains, setChains] = useState<SyncGraphChain[]>([]);
+	const [query, setQuery] = useState("");
+	const [selected, setSelected] = useState<SyncGraphNode | null>(null);
+	const [adding, setAdding] = useState(false);
+	const [name, setName] = useState("");
+	const [statement, setStatement] = useState("");
+
+	const refresh = async () => {
+		setNodes(await listGraphNodes());
+		setChains(await listGraphChains());
+	};
+
+	useEffect(() => {
+		void refresh();
+	}, []);
+
+	const filtered = useMemo(
+		() =>
+			nodes.filter(
+				(n) =>
+					!query.trim() ||
+					n.name.toLowerCase().includes(query.toLowerCase()) ||
+					n.statement.toLowerCase().includes(query.toLowerCase()),
+			),
+		[nodes, query],
+	);
+
+	const saveNode = async () => {
+		if (!name.trim() || !statement.trim()) return;
+		await upsertGraphNode({ name, statement });
+		setName("");
+		setStatement("");
+		setAdding(false);
+		await refresh();
+		dialog.toast("Proposition saved locally", "success");
+	};
+
+	const removeNode = async (node: SyncGraphNode) => {
+		const ok = await dialog.confirm({
+			title: "Delete node?",
+			message: `Remove “${node.name}” from your local knowledge graph?`,
+			confirmLabel: "Delete",
+			destructive: true,
+		});
+		if (!ok) return;
+		await deleteGraphNode(node.id);
+		setSelected(null);
+		await refresh();
+		dialog.toast("Node deleted");
+	};
+
+	const openNodeMenu = (node: SyncGraphNode) => {
+		dialog.actionSheet({
+			title: node.name,
+			subtitle: node.statement,
+			actions: [
+				{ label: "View details", onPress: () => setSelected(node) },
+				{ label: "Delete node", destructive: true, onPress: () => removeNode(node) },
+			],
+		});
+	};
+
+	return (
+		<View style={[styles.root, { backgroundColor: theme.background }]}>
+			<View style={styles.toolbar}>
+				<View style={[styles.searchBox, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+					<Search color={theme.textMuted} size={14} />
+					<TextInput
+						value={query}
+						onChangeText={setQuery}
+						placeholder="Filter propositions…"
+						placeholderTextColor={theme.textMuted}
+						style={[styles.searchInput, { color: theme.text }]}
+					/>
+				</View>
+				<Pressable style={[styles.addBtn, { backgroundColor: theme.primaryBg }]} onPress={() => setAdding(true)}>
+					<Plus color={theme.primaryFg} size={17} />
+				</Pressable>
+			</View>
+
+			<View style={[styles.canvasBox, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+				<Text style={[styles.canvasMeta, { color: theme.textMuted }]}>
+					{nodes.length} NODES · {chains.length} CHAINS
+				</Text>
+				<InteractiveGraph
+					nodes={filtered}
+					chains={chains}
+					selectedId={selected?.id}
+					onSelectNode={(n) => setSelected(n)}
+					height={230}
+				/>
+			</View>
+
+			<FlatList
+				data={filtered}
+				keyExtractor={(n) => n.id}
+				contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 20, gap: 8 }}
+				renderItem={({ item }) => (
+					<Pressable
+						onPress={() => setSelected(item)}
+						onLongPress={() => openNodeMenu(item)}
+						style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
+					>
+						<Text style={[styles.cardTitle, { color: theme.text }]}>{item.name}</Text>
+						<Text style={[styles.cardBody, { color: theme.textMuted }]} numberOfLines={2}>
+							{item.statement}
+						</Text>
+					</Pressable>
+				)}
+				ListEmptyComponent={
+					<Text style={[styles.empty, { color: theme.textMuted }]}>
+						No propositions yet. Tap + or sync from Desktop.
+					</Text>
+				}
+			/>
+
+			<Modal visible={Boolean(selected)} transparent animationType="fade" onRequestClose={() => setSelected(null)}>
+				<Pressable style={styles.modalBg} onPress={() => setSelected(null)}>
+					<Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={(e) => e.stopPropagation()}>
+						<View style={styles.modalHeader}>
+							<Text style={[styles.modalTitle, { color: theme.text }]}>{selected?.name}</Text>
+							<Pressable onPress={() => setSelected(null)}><X color={theme.textMuted} size={18} /></Pressable>
+						</View>
+						<Text style={[styles.modalBody, { color: theme.textMuted }]}>{selected?.statement}</Text>
+						<Pressable style={styles.deleteBtn} onPress={() => selected && void removeNode(selected)}>
+							<Trash2 color={theme.error} size={15} />
+							<Text style={{ color: theme.error, fontSize: 13, fontWeight: "600" }}>Delete node</Text>
+						</Pressable>
+					</Pressable>
+				</Pressable>
+			</Modal>
+
+			<Modal visible={adding} transparent animationType="fade" onRequestClose={() => setAdding(false)}>
+				<Pressable style={styles.modalBg} onPress={() => setAdding(false)}>
+					<Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={(e) => e.stopPropagation()}>
+						<View style={styles.modalHeader}>
+							<Text style={[styles.modalTitle, { color: theme.text }]}>Add Proposition</Text>
+							<Pressable onPress={() => setAdding(false)}><X color={theme.textMuted} size={18} /></Pressable>
+						</View>
+						<TextInput
+							value={name}
+							onChangeText={setName}
+							placeholder="Short concept name"
+							placeholderTextColor={theme.textMuted}
+							style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text }]}
+						/>
+						<TextInput
+							value={statement}
+							onChangeText={setStatement}
+							placeholder="Minimal true statement…"
+							placeholderTextColor={theme.textMuted}
+							multiline
+							style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text, minHeight: 84 }]}
+						/>
+						<Pressable style={[styles.saveBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void saveNode()}>
+							<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 14 }}>Save locally</Text>
+						</Pressable>
+					</Pressable>
+				</Pressable>
+			</Modal>
+		</View>
+	);
+}
+
+const styles = StyleSheet.create({
+	root: { flex: 1 },
+	toolbar: { flexDirection: "row", alignItems: "center", gap: 8, padding: 14, paddingBottom: 10 },
+	searchBox: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, height: 38 },
+	searchInput: { flex: 1, fontSize: 13, paddingVertical: 0 },
+	addBtn: { width: 38, height: 38, borderRadius: 8, alignItems: "center", justifyContent: "center" },
+	canvasBox: { marginHorizontal: 14, marginBottom: 12, borderRadius: 12, borderWidth: 1, overflow: "hidden" },
+	canvasMeta: { position: "absolute", top: 10, left: 12, fontSize: 10, fontWeight: "600", letterSpacing: 1.0, zIndex: 2 },
+	card: { borderWidth: 1, borderRadius: 10, padding: 12, marginBottom: 8 },
+	cardTitle: { fontSize: 14, fontWeight: "600" },
+	cardBody: { fontSize: 12, marginTop: 3, lineHeight: 18 },
+	empty: { textAlign: "center", marginTop: 28, fontSize: 13 },
+	modalBg: { flex: 1, backgroundColor: "rgba(0,0,0,0.62)", justifyContent: "center", padding: 20 },
+	modalCard: { borderRadius: 14, borderWidth: 1, padding: 18, gap: 12 },
+	modalHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+	modalTitle: { fontSize: 16, fontWeight: "600" },
+	modalBody: { fontSize: 14, lineHeight: 20 },
+	deleteBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingTop: 4 },
+	input: { borderWidth: 1, borderRadius: 8, padding: 10, fontSize: 14 },
+	saveBtn: { paddingVertical: 11, borderRadius: 8, alignItems: "center" },
+});
