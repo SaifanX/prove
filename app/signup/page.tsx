@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Eye, EyeOff } from "lucide-react";
 import { useSignUpWithUsernamePassword } from "@convex-dev/auth/methods/username-password/react";
 import { api } from "../../convex/_generated/api.js";
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,7 @@ export default function SignUpPage() {
 	const router = useRouter();
 	const [username, setUsername] = useState("");
 	const [password, setPassword] = useState("");
+	const [showPassword, setShowPassword] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
 	return (
@@ -96,17 +98,28 @@ export default function SignUpPage() {
 						<label htmlFor="password" className="font-mono text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
 							Password
 						</label>
-						<Input
-							id="password"
-							name="password"
-							type="password"
-							value={password}
-							onChange={(e) => setPassword(e.target.value)}
-							autoComplete="new-password"
-							placeholder="At least 8 characters"
-							required
-							disabled={pending}
-						/>
+						<div className="relative">
+							<Input
+								id="password"
+								name="password"
+								type={showPassword ? "text" : "password"}
+								value={password}
+								onChange={(e) => setPassword(e.target.value)}
+								autoComplete="new-password"
+								placeholder="At least 8 characters"
+								className="pr-9"
+								required
+								disabled={pending}
+							/>
+							<button
+								type="button"
+								onClick={() => setShowPassword((v) => !v)}
+								aria-label={showPassword ? "Hide password" : "Show password"}
+								className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+							>
+								{showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+							</button>
+						</div>
 					</div>
 
 					{error && (

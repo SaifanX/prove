@@ -555,7 +555,15 @@ export function ChatScreen({
 						setShowScrollDown(false);
 						listRef.current?.scrollToEnd({ animated: true });
 					}}
-					style={[styles.scrollDownBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
+					style={[
+						styles.scrollDownBtn,
+						{
+							bottom: 108 + (Platform.OS === "android" ? keyboardHeight : 0),
+							backgroundColor: theme.surface,
+							borderColor: theme.border,
+						},
+					]}
+					accessibilityLabel="Scroll to latest message"
 				>
 					<ArrowDown color={theme.text} size={16} />
 				</Pressable>

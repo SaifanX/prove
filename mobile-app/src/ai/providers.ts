@@ -225,10 +225,32 @@ function postSse(
 	});
 }
 
+function buildSystemPrompt(config: ProviderConfig, kind: "teach" | "practice"): string {
+	const base = kind === "practice" ? PRACTICE_SYSTEM : TEACH_SYSTEM;
+	const agent = config.agent;
+	if (!agent) return base;
+	const extras: string[] = [];
+	if (agent.style === "socratic") {
+		extras.push("Style: Strictly Socratic — ask one probing question at a time and guide the learner to discover the answer instead of explaining outright.");
+	} else if (agent.style === "concise") {
+		extras.push("Style: Ultra-concise — short bullet points, minimal filler, get straight to the key insight.");
+	} else if (agent.style === "deep") {
+		extras.push("Style: Deep & rigorous — include derivations, edge cases, formal definitions, and counterexamples.");
+	}
+	if (!agent.autoExtractNodes) {
+		extras.push("Do NOT emit <lh_nodes> blocks in your replies.");
+	}
+	if (agent.customPrompt.trim()) {
+		extras.push(`Additional learner instructions:\n${agent.customPrompt.trim()}`);
+	}
+	return extras.length ? `${base}\n\n${extras.join("\n")}` : base;
+}
+
 export async function callAiProvider(config: ProviderConfig, input: AiTurnInput): Promise<AiTurnOutput> {
-	const system = input.kind === "practice" ? PRACTICE_SYSTEM : TEACH_SYSTEM;
+	const system = buildSystemPrompt(config, input.kind);
+	const maxTurns = Math.min(40, Math.max(4, config.agent?.maxContextTurns ?? 16));
 	const msgs = [
-		...input.history.slice(-16).map((m) => ({
+		...input.history.slice(-maxTurns).map((m) => ({
 			role: m.role,
 			text: m.thinking
 				? `${m.text}\n[Learner thinking: ${m.thinking}${typeof m.confidence === "number" ? `, confidence ${m.confidence}%` : ""}]`

@@ -79,6 +79,15 @@ export interface StructuredQuestion {
 	explanation?: string;
 }
 
+export type TutorStyle = "balanced" | "socratic" | "concise" | "deep";
+
+export interface AgentConfig {
+	style: TutorStyle;
+	customPrompt: string;
+	maxContextTurns: number;
+	autoExtractNodes: boolean;
+}
+
 export interface ProviderConfig {
 	activeProvider: ProviderId;
 	geminiKey: string;
@@ -90,6 +99,7 @@ export interface ProviderConfig {
 	customBaseUrl: string;
 	customKey: string;
 	customModel: string;
+	agent?: AgentConfig;
 }
 
 export interface DesktopSyncConfig {

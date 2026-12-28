@@ -4,6 +4,13 @@ import type { DesktopSyncConfig, ProviderConfig } from "../types";
 const PROVIDER_KEY = "lh_provider_config_v1";
 const SYNC_KEY = "lh_desktop_sync_v1";
 
+export const DEFAULT_AGENT_CONFIG = {
+	style: "balanced" as const,
+	customPrompt: "",
+	maxContextTurns: 16,
+	autoExtractNodes: true,
+};
+
 export const DEFAULT_PROVIDER_CONFIG: ProviderConfig = {
 	activeProvider: "gemini",
 	geminiKey: "",
@@ -11,10 +18,11 @@ export const DEFAULT_PROVIDER_CONFIG: ProviderConfig = {
 	openaiKey: "",
 	openaiModel: "gpt-4o-mini",
 	anthropicKey: "",
-	anthropicModel: "claude-3-5-sonnet-latest",
+	anthropicModel: "claude-sonnet-4-20250514",
 	customBaseUrl: "",
 	customKey: "",
 	customModel: "",
+	agent: DEFAULT_AGENT_CONFIG,
 };
 
 export const DEFAULT_SYNC_CONFIG: DesktopSyncConfig = {

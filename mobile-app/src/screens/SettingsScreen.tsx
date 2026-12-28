@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { CheckCircle2, Cloud, Eye, EyeOff, List, LogIn, LogOut, RefreshCw, Sparkles, XCircle } from "lucide-react-native";
 import {
+	DEFAULT_AGENT_CONFIG,
 	DEFAULT_PROVIDER_CONFIG,
 	loadProviderConfig,
 	saveProviderConfig,
@@ -15,7 +16,16 @@ import { listProviderModels, testProviderConnection } from "../ai/providers";
 import { useKeyboardHeight } from "../lib/useKeyboardHeight";
 import { BUILTIN_THEMES, useTheme } from "../theme/themes";
 import { useDialog } from "../components/DialogProvider";
-import type { ProviderConfig, ProviderId } from "../types";
+import type { AgentConfig, ProviderConfig, ProviderId, TutorStyle } from "../types";
+
+const TUTOR_STYLES: { id: TutorStyle; label: string }[] = [
+	{ id: "balanced", label: "Balanced" },
+	{ id: "socratic", label: "Socratic" },
+	{ id: "concise", label: "Concise" },
+	{ id: "deep", label: "Deep" },
+];
+
+const CONTEXT_CHOICES = [8, 16, 24, 40] as const;
 
 const PROVIDERS: { id: ProviderId; label: string }[] = [
 	{ id: "gemini", label: "Gemini" },
@@ -140,6 +150,16 @@ export function SettingsScreen({
 		if (!ok) return;
 		onSignOut?.();
 	};
+
+	const updateAgent = (patch: Partial<AgentConfig>) => {
+		const next: ProviderConfig = {
+			...cfg,
+			agent: { ...(cfg.agent ?? DEFAULT_AGENT_CONFIG), ...patch },
+		};
+		setCfg(next);
+	};
+
+	const currentAgent = cfg.agent ?? DEFAULT_AGENT_CONFIG;
 
 	const currentModelValue =
 		cfg.activeProvider === "gemini"
@@ -410,6 +430,92 @@ export function SettingsScreen({
 				</Pressable>
 			</View>
 
+			{/* Agent Settings (mirrors desktop Agent tab) */}
+			<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+				<Text style={[styles.groupLabel, { color: theme.textMuted }]}>AGENT & TUTOR SETTINGS</Text>
+
+				<Text style={[styles.meta, { color: theme.textMuted }]}>TEACHING STYLE</Text>
+				<View style={styles.chipRow}>
+					{TUTOR_STYLES.map((s) => {
+						const active = currentAgent.style === s.id;
+						return (
+							<Pressable
+								key={s.id}
+								onPress={() => updateAgent({ style: s.id })}
+								style={[
+									styles.chip,
+									{
+										borderColor: active ? theme.text : theme.hairline,
+										backgroundColor: active ? theme.primaryBg : theme.background,
+									},
+								]}
+							>
+								<Text style={{ color: active ? theme.primaryFg : theme.textMuted, fontSize: 12, fontWeight: "600" }}>
+									{s.label}
+								</Text>
+							</Pressable>
+						);
+					})}
+				</View>
+
+				<Text style={[styles.meta, { color: theme.textMuted }]}>CONTEXT WINDOW (MESSAGES SENT)</Text>
+				<View style={styles.chipRow}>
+					{CONTEXT_CHOICES.map((n) => {
+						const active = currentAgent.maxContextTurns === n;
+						return (
+							<Pressable
+								key={n}
+								onPress={() => updateAgent({ maxContextTurns: n })}
+								style={[
+									styles.presetChip,
+									{
+										borderColor: active ? theme.text : theme.hairline,
+										backgroundColor: active ? theme.surfaceAlt : theme.background,
+									},
+								]}
+							>
+								<Text style={{ color: active ? theme.text : theme.textMuted, fontSize: 11, fontWeight: "600" }}>
+									{n} msgs
+								</Text>
+							</Pressable>
+						);
+					})}
+				</View>
+
+				<Pressable
+					onPress={() => updateAgent({ autoExtractNodes: !currentAgent.autoExtractNodes })}
+					style={[styles.toggleRow, { borderColor: theme.hairline, backgroundColor: theme.background }]}
+				>
+					<View style={{ flex: 1 }}>
+						<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>Auto-extract graph nodes</Text>
+						<Text style={{ color: theme.textMuted, fontSize: 11 }}>Save concepts from tutor replies automatically</Text>
+					</View>
+					<View
+						style={[
+							styles.pill,
+							{ borderColor: currentAgent.autoExtractNodes ? theme.success : theme.hairline },
+						]}
+					>
+						<Text style={{ fontSize: 10, fontWeight: "700", color: currentAgent.autoExtractNodes ? theme.success : theme.textMuted }}>
+							{currentAgent.autoExtractNodes ? "ON" : "OFF"}
+						</Text>
+					</View>
+				</Pressable>
+
+				<TextInput
+					value={currentAgent.customPrompt}
+					onChangeText={(v) => updateAgent({ customPrompt: v })}
+					placeholder="Custom tutor instructions (optional)…"
+					placeholderTextColor={theme.textMuted}
+					multiline
+					style={[styles.input, { minHeight: 74, textAlignVertical: "top", backgroundColor: theme.background, borderColor: theme.border, color: theme.text }]}
+				/>
+
+				<Pressable style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void save()}>
+					<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>Save Agent Settings</Text>
+				</Pressable>
+			</View>
+
 			{/* Appearance / Themes (all 11 desktop themes) */}
 			<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
 				<Text style={[styles.groupLabel, { color: theme.textMuted }]}>APPEARANCE</Text>
@@ -462,6 +568,7 @@ const styles = StyleSheet.create({
 	chipRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
 	chip: { borderWidth: 1, borderRadius: 7, paddingHorizontal: 11, paddingVertical: 6 },
 	presetChip: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 5 },
+	toggleRow: { flexDirection: "row", alignItems: "center", gap: 10, borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10 },
 	themeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
 	themeCard: { width: "48%", borderRadius: 9, padding: 10, gap: 6 },
 	swatches: { flexDirection: "row", gap: 5 },

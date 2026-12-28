@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
+import { Eye, EyeOff } from "lucide-react-native";
 import { LhMark } from "../components/LhMark";
 import { useTheme } from "../theme/themes";
 import { convexSignIn, convexSignUp, type ConvexSession } from "../lib/convex-auth";
@@ -29,6 +30,7 @@ export function AuthScreen({
 	const [mode, setMode] = useState<"signup" | "signin">("signup");
 	const [username, setUsername] = useState("");
 	const [password, setPassword] = useState("");
+	const [showPassword, setShowPassword] = useState(false);
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
@@ -134,23 +136,39 @@ export function AuthScreen({
 
 						<View style={styles.field}>
 							<Text style={[styles.label, { color: theme.textMuted }]}>PASSWORD</Text>
-							<TextInput
-								value={password}
-								onChangeText={setPassword}
-								placeholder={mode === "signup" ? "Create a password (8+ chars)" : "Enter your password"}
-								placeholderTextColor={theme.textMuted}
-								secureTextEntry
-								autoCapitalize="none"
-								autoCorrect={false}
-								autoComplete={mode === "signup" ? "new-password" : "current-password"}
-								textContentType={mode === "signup" ? "newPassword" : "password"}
-								returnKeyType="go"
-								onSubmitEditing={() => void submit()}
+							<View
 								style={[
-									styles.input,
-									{ backgroundColor: theme.background, borderColor: theme.border, color: theme.text },
+									styles.passwordRow,
+									{ backgroundColor: theme.background, borderColor: theme.border },
 								]}
-							/>
+							>
+								<TextInput
+									value={password}
+									onChangeText={setPassword}
+									placeholder={mode === "signup" ? "Create a password (8+ chars)" : "Enter your password"}
+									placeholderTextColor={theme.textMuted}
+									secureTextEntry={!showPassword}
+									autoCapitalize="none"
+									autoCorrect={false}
+									autoComplete={mode === "signup" ? "new-password" : "current-password"}
+									textContentType={mode === "signup" ? "newPassword" : "password"}
+									returnKeyType="go"
+									onSubmitEditing={() => void submit()}
+									style={[styles.passwordInput, { color: theme.text }]}
+								/>
+								<Pressable
+									onPress={() => setShowPassword((v) => !v)}
+									hitSlop={8}
+									style={styles.eyeBtn}
+									accessibilityLabel={showPassword ? "Hide password" : "Show password"}
+								>
+									{showPassword ? (
+										<EyeOff color={theme.textMuted} size={18} />
+									) : (
+										<Eye color={theme.textMuted} size={18} />
+									)}
+								</Pressable>
+							</View>
 						</View>
 
 						{error ? (
@@ -201,6 +219,9 @@ const styles = StyleSheet.create({
 	field: { gap: 6 },
 	label: { fontSize: 10, fontWeight: "600", letterSpacing: 1.0 },
 	input: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 11, fontSize: 15 },
+	passwordRow: { flexDirection: "row", alignItems: "center", borderWidth: 1, borderRadius: 8, paddingLeft: 12, paddingRight: 6 },
+	passwordInput: { flex: 1, paddingVertical: 11, fontSize: 15 },
+	eyeBtn: { padding: 6 },
 	errorBox: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 9 },
 	errorText: { fontSize: 12, lineHeight: 17 },
 	submitBtn: { borderRadius: 9, paddingVertical: 13, alignItems: "center", justifyContent: "center", marginTop: 2 },
