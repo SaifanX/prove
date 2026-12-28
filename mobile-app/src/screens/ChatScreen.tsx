@@ -280,9 +280,10 @@ export function ChatScreen({
 
 	const handleScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
 		const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
-		const near = layoutMeasurement.height + contentOffset.y >= contentSize.height - 80;
+		const distFromBottom = contentSize.height - (layoutMeasurement.height + contentOffset.y);
+		const near = distFromBottom <= 60;
 		isNearBottomRef.current = near;
-		setShowScrollDown(!near && contentSize.height > layoutMeasurement.height + 120);
+		setShowScrollDown(!near);
 	}, []);
 
 	// Scroll composer into view when Android keyboard opens
@@ -486,14 +487,9 @@ export function ChatScreen({
 
 	return (
 		<KeyboardAvoidingView
-			style={[
-				styles.root,
-				{
-					backgroundColor: theme.background,
-					paddingBottom: Platform.OS === "android" ? keyboardHeight : 0,
-				},
-			]}
-			behavior={Platform.OS === "ios" ? "padding" : undefined}
+			style={[styles.root, { backgroundColor: theme.background }]}
+			behavior="padding"
+			keyboardVerticalOffset={Platform.OS === "ios" ? 96 : 86}
 		>
 			<FlatList
 				ref={listRef}
@@ -558,7 +554,7 @@ export function ChatScreen({
 					style={[
 						styles.scrollDownBtn,
 						{
-							bottom: 108 + (Platform.OS === "android" ? keyboardHeight : 0),
+							bottom: 104,
 							backgroundColor: theme.surface,
 							borderColor: theme.border,
 						},

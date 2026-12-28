@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo } from "react";
-import { Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
+import { Linking, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
 import { Copy } from "lucide-react-native";
 import { useTheme } from "../theme/themes";
 import { useDialog } from "./DialogProvider";
@@ -20,7 +20,6 @@ function mapChars(s: string, table: Record<string, string>): string {
 	return [...s].map((c) => table[c] ?? c).join("");
 }
 
-/** Extract balanced {...} argument starting at index `start` (pointing at `{`). */
 function readBraced(s: string, start: number): { content: string; end: number } | null {
 	if (s[start] !== "{") return null;
 	let depth = 0;
@@ -34,11 +33,9 @@ function readBraced(s: string, start: number): { content: string; end: number } 
 	return null;
 }
 
-/** Recursive LaTeX formatter handling nested \frac, \sqrt, exponents, subscripts, and symbols. */
 function formatLatex(input: string): string {
-	let out = input;
+	let out = input.replace(/\\text\{([^}]*)\}/g, "$1").replace(/\\mathrm\{([^}]*)\}/g, "$1");
 
-	// Resolve nested \frac{a}{b} iteratively
 	for (let pass = 0; pass < 4; pass++) {
 		const idx = out.indexOf("\\frac");
 		if (idx < 0) break;
@@ -47,12 +44,9 @@ function formatLatex(input: string): string {
 		const denStart = num ? out.indexOf("{", num.end) : -1;
 		const den = denStart >= 0 ? readBraced(out, denStart) : null;
 		if (!num || !den) break;
-		const nStr = formatLatex(num.content);
-		const dStr = formatLatex(den.content);
-		out = `${out.slice(0, idx)}(${nStr}) / (${dStr})${out.slice(den.end)}`;
+		out = `${out.slice(0, idx)}(${formatLatex(num.content)}) / (${formatLatex(den.content)})${out.slice(den.end)}`;
 	}
 
-	// Resolve nested \sqrt{x}
 	for (let pass = 0; pass < 4; pass++) {
 		const idx = out.indexOf("\\sqrt");
 		if (idx < 0) break;
@@ -62,7 +56,7 @@ function formatLatex(input: string): string {
 		out = `${out.slice(0, idx)}√(${formatLatex(arg.content)})${out.slice(arg.end)}`;
 	}
 
-	out = out
+	return out
 		.replace(/\^\{([^}]+)\}/g, (_, g: string) => mapChars(g, SUPERSCRIPTS))
 		.replace(/\^([0-9n+-])/g, (_, g: string) => mapChars(g, SUPERSCRIPTS))
 		.replace(/_\{([^}]+)\}/g, (_, g: string) => mapChars(g, SUBSCRIPTS))
@@ -106,39 +100,44 @@ function formatLatex(input: string): string {
 		.replace(/\\omega/g, "ω")
 		.replace(/\\Omega/g, "Ω")
 		.replace(/\\left|\\right/g, "")
-		.replace(/[{}]/g, "");
-
-	return out;
+		.replace(/\\([a-zA-Z]+)/g, "$1")
+		.replace(/[{}]/g, "")
+		.trim();
 }
 
 type Block =
 	| { kind: "code"; lang: string; body: string }
 	| { kind: "math"; body: string }
+	| { kind: "hr" }
 	| { kind: "table"; headers: string[]; rows: string[][] }
 	| { kind: "quote"; text: string }
 	| { kind: "heading"; level: 1 | 2 | 3; text: string }
-	| { kind: "ul"; text: string }
-	| { kind: "ol"; marker: string; text: string }
+	| { kind: "ul"; text: string; indent: number }
+	| { kind: "ol"; marker: string; text: string; indent: number }
 	| { kind: "p"; text: string };
 
 function parseBlocks(content: string): Block[] {
 	const blocks: Block[] = [];
-	// Normalize \[...\] into $$...$$ for display math splitting
-	const normalized = content.replace(/\\\[([\s\S]*?)\\\]/g, (_, m: string) => `\n$$\n${m.trim()}\n$$\n`);
+	const safe = typeof content === "string" ? content : "";
+	const normalized = safe.replace(/\\\[([\s\S]*?)\\\]/g, (_, m: string) => `\n$$\n${m.trim()}\n$$\n`);
 	const codeSplit = normalized.split(/```/);
 
 	for (let ci = 0; ci < codeSplit.length; ci++) {
-		const chunk = codeSplit[ci]!;
+		const chunk = codeSplit[ci] ?? "";
 		if (ci % 2 === 1) {
 			const lines = chunk.split(/\r?\n/);
 			const first = lines[0]?.trim() ?? "";
 			const hasLang = lines.length > 1 && /^[a-z0-9_+-]+$/i.test(first);
-			blocks.push({ kind: "code", lang: hasLang ? first : "", body: (hasLang ? lines.slice(1) : lines).join("\n").trim() });
+			blocks.push({
+				kind: "code",
+				lang: hasLang ? first : "",
+				body: (hasLang ? lines.slice(1) : lines).join("\n").trim(),
+			});
 			continue;
 		}
 		const mathSplit = chunk.split(/\$\$([\s\S]*?)\$\$/g);
 		for (let mi = 0; mi < mathSplit.length; mi++) {
-			const seg = mathSplit[mi]!;
+			const seg = mathSplit[mi] ?? "";
 			if (mi % 2 === 1) {
 				blocks.push({ kind: "math", body: seg.trim() });
 				continue;
@@ -146,17 +145,29 @@ function parseBlocks(content: string): Block[] {
 			const lines = seg.split(/\r?\n/);
 			let i = 0;
 			while (i < lines.length) {
-				const raw = lines[i]!;
+				const raw = lines[i] ?? "";
 				const trimmed = raw.trim();
-				if (!trimmed) { i++; continue; }
-
-				// Markdown table detection
-				if (trimmed.includes("|") && i + 1 < lines.length && /^\|?[\s:|-]+\|[\s:|-]+\|?$/.test(lines[i + 1]!.trim())) {
-					const parseRow = (l: string) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+				if (!trimmed) {
+					i++;
+					continue;
+				}
+				if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+					blocks.push({ kind: "hr" });
+					i++;
+					continue;
+				}
+				// Markdown table
+				if (
+					trimmed.includes("|") &&
+					i + 1 < lines.length &&
+					/^\|?[\s:|-]+\|[\s:|-]+\|?$/.test((lines[i + 1] ?? "").trim())
+				) {
+					const parseRow = (l: string) =>
+						l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
 					const headers = parseRow(trimmed);
 					i += 2;
 					const rows: string[][] = [];
-					while (i < lines.length && lines[i]!.trim().includes("|")) {
+					while (i < lines.length && (lines[i] ?? "").trim().includes("|")) {
 						rows.push(parseRow(lines[i]!));
 						i++;
 					}
@@ -164,15 +175,18 @@ function parseBlocks(content: string): Block[] {
 					continue;
 				}
 
+				const leadingSpaces = raw.length - raw.trimStart().length;
+				const indent = Math.min(3, Math.floor(leadingSpaces / 2));
+
 				if (trimmed.startsWith("### ")) blocks.push({ kind: "heading", level: 3, text: trimmed.slice(4) });
 				else if (trimmed.startsWith("## ")) blocks.push({ kind: "heading", level: 2, text: trimmed.slice(3) });
 				else if (trimmed.startsWith("# ")) blocks.push({ kind: "heading", level: 1, text: trimmed.slice(2) });
-				else if (trimmed.startsWith("> ")) blocks.push({ kind: "quote", text: trimmed.slice(2) });
-				else if (/^[-*]\s+/.test(trimmed)) blocks.push({ kind: "ul", text: trimmed.replace(/^[-*]\s+/, "") });
+				else if (/^>\s?/.test(trimmed)) blocks.push({ kind: "quote", text: trimmed.replace(/^>\s?/, "") });
+				else if (/^[-*•]\s+/.test(trimmed)) blocks.push({ kind: "ul", text: trimmed.replace(/^[-*•]\s+/, ""), indent });
 				else {
 					const ol = /^(\d+\.)\s+(.*)$/.exec(trimmed);
-					if (ol) blocks.push({ kind: "ol", marker: ol[1]!, text: ol[2]! });
-					else blocks.push({ kind: "p", text: raw });
+					if (ol) blocks.push({ kind: "ol", marker: ol[1]!, text: ol[2]!, indent });
+					else blocks.push({ kind: "p", text: trimmed });
 				}
 				i++;
 			}
@@ -181,37 +195,94 @@ function parseBlocks(content: string): Block[] {
 	return blocks;
 }
 
-/** Inline parser supporting **bold**, *italic*, `code`, \(math\), and safe $math$ (ignores currency like $5). */
+/**
+ * Safe inline parser with NO lookbehind regexes (works cleanly on all Android Hermes versions).
+ * Supports: ***bold italic***, **bold**, *italic*, ~~strike~~, `code`, [label](url), \(math\), and $math$.
+ */
 function renderInline(text: string, theme: ReturnType<typeof useTheme>["theme"]): React.ReactNode[] {
-	const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\\\([\s\S]+?\\\)|(?<![\w\\])\$(?!\s)(?:[^$\n]*[^\s$])\$(?!\d)|\*[^*]+\*)/g;
 	const out: React.ReactNode[] = [];
+	const re = /(\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|~~[^~]+~~|`[^`]+`|\[[^\]]+\]\([^)\s]+\)|\\\([\s\S]+?\\\)|\$[^$\n]+\$|\*[^*\n]+\*)/g;
 	let last = 0;
 	let match: RegExpExecArray | null;
 	let key = 0;
 
-	while ((match = tokenRe.exec(text)) !== null) {
-		if (match.index > last) out.push(<Text key={key++}>{text.slice(last, match.index)}</Text>);
-		const tok = match[0]!;
-		if (tok.startsWith("**") && tok.endsWith("**")) {
-			out.push(<Text key={key++} style={{ fontWeight: "700", color: theme.bold }}>{tok.slice(2, -2)}</Text>);
-		} else if (tok.startsWith("`") && tok.endsWith("`")) {
-			out.push(<Text key={key++} style={[styles.inlineCode, { color: theme.code, backgroundColor: theme.surface }]}>{` ${tok.slice(1, -1)} `}</Text>);
+	while ((match = re.exec(text)) !== null) {
+		if (match.index > last) {
+			out.push(<Text key={key++}>{text.slice(last, match.index)}</Text>);
+		}
+		const tok = match[0] ?? "";
+		if (tok.startsWith("***") && tok.endsWith("***") && tok.length > 6) {
+			out.push(
+				<Text key={key++} style={{ fontWeight: "700", fontStyle: "italic", color: theme.bold }}>
+					{tok.slice(3, -3)}
+				</Text>,
+			);
+		} else if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) {
+			out.push(
+				<Text key={key++} style={{ fontWeight: "700", color: theme.bold }}>
+					{tok.slice(2, -2)}
+				</Text>,
+			);
+		} else if (tok.startsWith("~~") && tok.endsWith("~~") && tok.length > 4) {
+			out.push(
+				<Text key={key++} style={{ textDecorationLine: "line-through", color: theme.textMuted }}>
+					{tok.slice(2, -2)}
+				</Text>,
+			);
+		} else if (tok.startsWith("`") && tok.endsWith("`") && tok.length > 2) {
+			out.push(
+				<Text key={key++} style={[styles.inlineCode, { color: theme.code, backgroundColor: theme.surface }]}>
+					{` ${tok.slice(1, -1)} `}
+				</Text>,
+			);
+		} else if (tok.startsWith("[")) {
+			const m = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(tok);
+			if (m) {
+				const url = m[2]!;
+				out.push(
+					<Text
+						key={key++}
+						onPress={() => void Linking.openURL(url).catch(() => {})}
+						style={{ color: theme.accent, textDecorationLine: "underline" }}
+					>
+						{m[1]}
+					</Text>,
+				);
+			} else {
+				out.push(<Text key={key++}>{tok}</Text>);
+			}
 		} else if (tok.startsWith("\\(") && tok.endsWith("\\)")) {
-			out.push(<Text key={key++} style={[styles.inlineCode, { color: theme.code, backgroundColor: theme.surface }]}>{` ${formatLatex(tok.slice(2, -2))} `}</Text>);
+			out.push(
+				<Text key={key++} style={[styles.inlineCode, { color: theme.code, backgroundColor: theme.surface }]}>
+					{` ${formatLatex(tok.slice(2, -2))} `}
+				</Text>,
+			);
 		} else if (tok.startsWith("$") && tok.endsWith("$")) {
-			const inner = tok.slice(1, -1);
-			// Ignore pure currency numbers like "$5$"
-			if (/^\d+(?:\.\d+)?$/.test(inner)) {
+			const inner = tok.slice(1, -1).trim();
+			// Skip currency like "$5" or "$10.99" or "$5 and $10"
+			if (!inner || /^\d+(?:[.,]\d+)?$/.test(inner) || /^\d/.test(inner) && /\s/.test(inner) && !/[\\^_=+\-*/]/.test(inner)) {
 				out.push(<Text key={key++}>{tok}</Text>);
 			} else {
-				out.push(<Text key={key++} style={[styles.inlineCode, { color: theme.code, backgroundColor: theme.surface }]}>{` ${formatLatex(inner)} `}</Text>);
+				out.push(
+					<Text key={key++} style={[styles.inlineCode, { color: theme.code, backgroundColor: theme.surface }]}>
+						{` ${formatLatex(inner)} `}
+					</Text>,
+				);
 			}
-		} else if (tok.startsWith("*") && tok.endsWith("*")) {
-			out.push(<Text key={key++} style={{ fontStyle: "italic", color: theme.italic }}>{tok.slice(1, -1)}</Text>);
+		} else if (tok.startsWith("*") && tok.endsWith("*") && tok.length > 2) {
+			out.push(
+				<Text key={key++} style={{ fontStyle: "italic", color: theme.italic }}>
+					{tok.slice(1, -1)}
+				</Text>,
+			);
+		} else {
+			out.push(<Text key={key++}>{tok}</Text>);
 		}
-		last = tokenRe.lastIndex;
+		last = re.lastIndex;
 	}
-	if (last < text.length) out.push(<Text key={key++}>{text.slice(last)}</Text>);
+	if (last < text.length) {
+		out.push(<Text key={key++}>{text.slice(last)}</Text>);
+	}
 	return out;
 }
 
@@ -224,13 +295,16 @@ export const MarkdownText = React.memo(function MarkdownText({ content }: { cont
 		try {
 			await Share.share({ message: text });
 		} catch {
-			dialog.toast("Could not copy block", "error");
+			dialog.toast("Could not share block", "error");
 		}
 	}, [dialog]);
 
 	return (
 		<View style={styles.root}>
 			{blocks.map((b, i) => {
+				if (b.kind === "hr") {
+					return <View key={i} style={[styles.hr, { backgroundColor: theme.hairline }]} />;
+				}
 				if (b.kind === "code") {
 					return (
 						<View key={i} style={[styles.box, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
@@ -270,13 +344,17 @@ export const MarkdownText = React.memo(function MarkdownText({ content }: { cont
 							<View>
 								<View style={[styles.tableRow, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
 									{b.headers.map((h, hi) => (
-										<Text key={hi} selectable style={[styles.tableCell, styles.tableHeader, { color: theme.text }]}>{h}</Text>
+										<Text key={hi} selectable style={[styles.tableCell, styles.tableHeader, { color: theme.text }]}>
+											{renderInline(h, theme)}
+										</Text>
 									))}
 								</View>
 								{b.rows.map((r, ri) => (
 									<View key={ri} style={[styles.tableRow, { borderBottomColor: theme.hairline }]}>
 										{r.map((c, ci) => (
-											<Text key={ci} selectable style={[styles.tableCell, { color: theme.textMuted }]}>{c}</Text>
+											<Text key={ci} selectable style={[styles.tableCell, { color: theme.textMuted }]}>
+												{renderInline(c, theme)}
+											</Text>
 										))}
 									</View>
 								))}
@@ -299,7 +377,7 @@ export const MarkdownText = React.memo(function MarkdownText({ content }: { cont
 				}
 				if (b.kind === "ul") {
 					return (
-						<View key={i} style={styles.listRow}>
+						<View key={i} style={[styles.listRow, { paddingLeft: 4 + b.indent * 14 }]}>
 							<Text style={[styles.marker, { color: theme.textMuted }]}>•</Text>
 							<Text selectable style={[styles.body, { color: theme.text, flex: 1 }]}>{renderInline(b.text, theme)}</Text>
 						</View>
@@ -307,7 +385,7 @@ export const MarkdownText = React.memo(function MarkdownText({ content }: { cont
 				}
 				if (b.kind === "ol") {
 					return (
-						<View key={i} style={styles.listRow}>
+						<View key={i} style={[styles.listRow, { paddingLeft: 4 + b.indent * 14 }]}>
 							<Text style={[styles.marker, { color: theme.textMuted }]}>{b.marker}</Text>
 							<Text selectable style={[styles.body, { color: theme.text, flex: 1 }]}>{renderInline(b.text, theme)}</Text>
 						</View>
@@ -321,11 +399,12 @@ export const MarkdownText = React.memo(function MarkdownText({ content }: { cont
 
 const styles = StyleSheet.create({
 	root: { gap: 8 },
+	hr: { height: 1, width: "100%", marginVertical: 4 },
 	h1: { fontSize: 19, fontWeight: "700", marginTop: 4 },
 	h2: { fontSize: 17, fontWeight: "700", marginTop: 4 },
 	h3: { fontSize: 15, fontWeight: "600", marginTop: 2 },
 	body: { fontSize: 15, lineHeight: 23 },
-	listRow: { flexDirection: "row", gap: 8, paddingLeft: 4 },
+	listRow: { flexDirection: "row", gap: 8 },
 	marker: { fontSize: 14, lineHeight: 23, minWidth: 16 },
 	quote: { borderLeftWidth: 3, borderRadius: 4, paddingHorizontal: 12, paddingVertical: 8 },
 	inlineCode: { fontFamily: "monospace", fontSize: 13 },
