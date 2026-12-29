@@ -331,27 +331,8 @@ function MobileAppShell() {
 							? "Settings"
 							: "LearnHarness";
 
-	const showBottomTabs = route !== "chat" && route !== "settings";
-
-	if (!authReady) {
-		return (
-			<SafeAreaView style={[styles.root, { backgroundColor: theme.background, alignItems: "center", justifyContent: "center" }]} edges={["top", "bottom"]}>
-				<StatusBar style={theme.mode === "dark" ? "light" : "dark"} />
-				<ActivityIndicator color={theme.textMuted} />
-			</SafeAreaView>
-		);
-	}
-
-	if ((!session && !offlineMode) || authModalVisible) {
-		return (
-			<AuthScreen
-				onAuthenticated={(s) => void handleAuthenticated(s)}
-				onContinueOffline={() => void handleContinueOffline()}
-			/>
-		);
-	}
-
 	// Subtle left-edge swipe gesture: pops sub-screen back, or opens Sessions drawer on tabs
+	// Must stay ABOVE early returns so hook order is always identical.
 	const popRouteRef = useRef(popRoute);
 	popRouteRef.current = popRoute;
 	const routeRef = useRef(route);
@@ -372,6 +353,26 @@ function MobileAppShell() {
 			},
 		}),
 	).current;
+
+	const showBottomTabs = route !== "chat" && route !== "settings";
+
+	if (!authReady) {
+		return (
+			<SafeAreaView style={[styles.root, { backgroundColor: theme.background, alignItems: "center", justifyContent: "center" }]} edges={["top", "bottom"]}>
+				<StatusBar style={theme.mode === "dark" ? "light" : "dark"} />
+				<ActivityIndicator color={theme.textMuted} />
+			</SafeAreaView>
+		);
+	}
+
+	if ((!session && !offlineMode) || authModalVisible) {
+		return (
+			<AuthScreen
+				onAuthenticated={(s) => void handleAuthenticated(s)}
+				onContinueOffline={() => void handleContinueOffline()}
+			/>
+		);
+	}
 
 	return (
 		<SafeAreaView style={[styles.root, { backgroundColor: theme.background }]} edges={["top", "bottom"]} {...edgePan.panHandlers}>
