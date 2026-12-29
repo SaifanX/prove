@@ -3,6 +3,7 @@ import {
 	ActivityIndicator,
 	BackHandler,
 	Modal,
+	PanResponder,
 	Pressable,
 	ScrollView,
 	StyleSheet,
@@ -350,8 +351,30 @@ function MobileAppShell() {
 		);
 	}
 
+	// Subtle left-edge swipe gesture: pops sub-screen back, or opens Sessions drawer on tabs
+	const popRouteRef = useRef(popRoute);
+	popRouteRef.current = popRoute;
+	const routeRef = useRef(route);
+	routeRef.current = route;
+	const edgePan = useRef(
+		PanResponder.create({
+			onMoveShouldSetPanResponder: (evt, g) =>
+				evt.nativeEvent.pageX < 28 && g.dx > 20 && Math.abs(g.dy) < 35,
+			onPanResponderRelease: (_, g) => {
+				if (g.dx > 60) {
+					haptic.tap();
+					if (routeRef.current === "chat" || routeRef.current === "settings") {
+						popRouteRef.current();
+					} else {
+						setDrawerOpen(true);
+					}
+				}
+			},
+		}),
+	).current;
+
 	return (
-		<SafeAreaView style={[styles.root, { backgroundColor: theme.background }]} edges={["top", "bottom"]}>
+		<SafeAreaView style={[styles.root, { backgroundColor: theme.background }]} edges={["top", "bottom"]} {...edgePan.panHandlers}>
 			<StatusBar style={theme.mode === "dark" ? "light" : "dark"} />
 
 			{/* Hide global topBar on Chat — ChatScreen renders its own Gemini-style header */}

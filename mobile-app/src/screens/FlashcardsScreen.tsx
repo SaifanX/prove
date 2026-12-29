@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from "react";
-import { FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import React, { useEffect, useRef, useState } from "react";
+import { Animated, FlatList, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Plus, Trash2, X } from "lucide-react-native";
 import { deleteFlashcard, listFlashcards, makeId, saveFlashcard } from "../db/store";
-import { formatInterval, reviewFlashcard, type Rating } from "../lib/fsrs";
+import { formatInterval, isLeech, reviewFlashcard, type Rating } from "../lib/fsrs";
+import { haptic } from "../lib/haptics";
 import { useTheme } from "../theme/themes";
 import { useDialog } from "../components/DialogProvider";
 import { MarkdownText } from "../components/MarkdownText";
@@ -18,6 +19,12 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 	const [deck, setDeck] = useState("General");
 	const [front, setFront] = useState("");
 	const [back, setBack] = useState("");
+	const [swipeHint, setSwipeHint] = useState<"again" | "good" | "easy" | null>(null);
+	const drag = useRef(new Animated.ValueXY()).current;
+	const showBackRef = useRef(false);
+	showBackRef.current = showBack;
+	const hintRef = useRef<"again" | "good" | "easy" | null>(null);
+	const rateRef = useRef<(r: Rating) => Promise<void>>(async () => {});
 
 	const refresh = async () => {
 		setCards(await listFlashcards());
@@ -34,10 +41,49 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 
 	const rate = async (rating: Rating) => {
 		if (!current) return;
+		if (rating === 1) haptic.warning();
+		else if (rating === 4) haptic.success();
+		else haptic.tap();
 		await saveFlashcard(reviewFlashcard(current, rating));
+		drag.setValue({ x: 0, y: 0 });
+		setSwipeHint(null);
+		hintRef.current = null;
 		setShowBack(false);
 		await refresh();
 	};
+	rateRef.current = rate;
+
+	const cardPan = useRef(
+		PanResponder.create({
+			onMoveShouldSetPanResponder: (_, g) =>
+				showBackRef.current && (Math.abs(g.dx) > 16 || g.dy < -18),
+			onPanResponderMove: (_, g) => {
+				drag.setValue({ x: g.dx, y: Math.min(0, g.dy) });
+				let next: "again" | "good" | "easy" | null = null;
+				if (g.dx > 85) next = "good";
+				else if (g.dx < -85) next = "again";
+				else if (g.dy < -85) next = "easy";
+				if (next !== hintRef.current) {
+					hintRef.current = next;
+					setSwipeHint(next);
+					if (next) haptic.select();
+				}
+			},
+			onPanResponderRelease: (_, g) => {
+				if (g.dx > 90) {
+					void rateRef.current(3);
+				} else if (g.dx < -90) {
+					void rateRef.current(1);
+				} else if (g.dy < -90) {
+					void rateRef.current(4);
+				} else {
+					hintRef.current = null;
+					setSwipeHint(null);
+					Animated.spring(drag, { toValue: { x: 0, y: 0 }, useNativeDriver: true, bounciness: 5 }).start();
+				}
+			},
+		}),
+	).current;
 
 	const createCard = async () => {
 		if (!front.trim() || !back.trim()) return;
@@ -89,22 +135,67 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 					<Text style={[styles.empty, { color: theme.textMuted }]}>All caught up for now.</Text>
 				) : (
 					<View style={styles.reviewStage}>
-						<Pressable
-							style={[styles.reviewCard, { backgroundColor: theme.surface, borderColor: theme.border }]}
-							onPress={() => setShowBack(true)}
+						<Animated.View
+							{...cardPan.panHandlers}
+							style={{
+								flex: 1,
+								transform: [
+									{ translateX: drag.x },
+									{ translateY: drag.y },
+									{
+										rotate: drag.x.interpolate({
+											inputRange: [-200, 0, 200],
+											outputRange: ["-7deg", "0deg", "7deg"],
+										}),
+									},
+								],
+							}}
 						>
-							<ScrollView style={{ width: "100%" }} contentContainerStyle={styles.reviewScroll}>
-								<Text style={[styles.deckLabel, { color: theme.textMuted }]}>{current.deck.toUpperCase()}</Text>
-								<Text style={[styles.cardFront, { color: theme.text }]}>{current.front}</Text>
-								{showBack ? (
-									<View style={[styles.divider, { borderTopColor: theme.hairline }]}>
-										<MarkdownText content={current.back} />
+							<Pressable
+								style={[
+									styles.reviewCard,
+									{
+										flex: 1,
+										backgroundColor: theme.surface,
+										borderColor:
+											swipeHint === "good"
+												? theme.success
+												: swipeHint === "again"
+													? theme.error
+													: swipeHint === "easy"
+														? theme.accent
+														: theme.border,
+										borderWidth: swipeHint ? 2 : 1,
+									},
+								]}
+								onPress={() => {
+									haptic.tap();
+									setShowBack(true);
+								}}
+							>
+								<ScrollView style={{ width: "100%" }} contentContainerStyle={styles.reviewScroll}>
+									<View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+										<Text style={[styles.deckLabel, { color: theme.textMuted }]}>{current.deck.toUpperCase()}</Text>
+										{isLeech(current) && (
+											<Text style={[styles.leechTag, { color: theme.warning, borderColor: theme.warning }]}>LEECH</Text>
+										)}
 									</View>
-								) : (
-									<Text style={[styles.tapHint, { color: theme.textMuted }]}>Tap to reveal answer</Text>
-								)}
-							</ScrollView>
-						</Pressable>
+									<Text style={[styles.cardFront, { color: theme.text }]}>{current.front}</Text>
+									{showBack ? (
+										<View style={[styles.divider, { borderTopColor: theme.hairline }]}>
+											<MarkdownText content={current.back} />
+										</View>
+									) : (
+										<Text style={[styles.tapHint, { color: theme.textMuted }]}>Tap to reveal answer</Text>
+									)}
+								</ScrollView>
+							</Pressable>
+						</Animated.View>
+						{showBack && (
+							<Text style={[styles.swipeLegend, { color: theme.textMuted }]}>
+								← Again  ·  ↑ Easy  ·  Good →
+							</Text>
+						)}
 						{showBack && (
 							<View style={styles.ratings}>
 								{([
@@ -242,7 +333,9 @@ const styles = StyleSheet.create({
 	rowMeta: { fontSize: 11, marginTop: 2 },
 	empty: { textAlign: "center", marginTop: 48, fontSize: 14 },
 	reviewStage: { flex: 1, padding: 16, justifyContent: "center", gap: 16 },
-	reviewCard: { maxHeight: "72%", borderWidth: 1, borderRadius: 14, overflow: "hidden" },
+	reviewCard: { flex: 1, borderWidth: 1, borderRadius: 14, overflow: "hidden" },
+	leechTag: { fontSize: 9, fontWeight: "700", borderWidth: 1, borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1, letterSpacing: 0.8 },
+	swipeLegend: { textAlign: "center", fontSize: 11, fontWeight: "500" },
 	reviewScroll: { padding: 22, alignItems: "center", gap: 12 },
 	cardFront: { fontSize: 19, fontWeight: "600", textAlign: "center", lineHeight: 27 },
 	divider: { width: "100%", borderTopWidth: 1, paddingTop: 14, marginTop: 6 },
