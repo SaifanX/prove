@@ -1006,9 +1006,13 @@ export function ChatScreen({
 			{showScrollDown && (
 				<Pressable
 					onPress={() => {
+						haptic.tap();
 						isNearBottomRef.current = true;
 						setShowScrollDown(false);
-						listRef.current?.scrollToEnd({ animated: true });
+						listRef.current?.scrollToOffset({ offset: 999999, animated: true });
+						setTimeout(() => {
+							listRef.current?.scrollToEnd({ animated: true });
+						}, 120);
 					}}
 					style={[
 						styles.scrollDownBtn,

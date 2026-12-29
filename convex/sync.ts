@@ -42,6 +42,7 @@ export const pullBundle = query({
 							role: m.role,
 							text: m.text,
 							questionJson: m.questionJson,
+							planJson: m.planJson,
 							thinking: m.thinking,
 							confidence: m.confidence,
 							createdAt: m.createdAt,
@@ -98,6 +99,7 @@ export const pushBundle = mutation({
 						role: v.union(v.literal("user"), v.literal("assistant")),
 						text: v.string(),
 						questionJson: v.optional(v.string()),
+						planJson: v.optional(v.string()),
 						thinking: v.optional(v.string()),
 						confidence: v.optional(v.number()),
 						createdAt: v.string(),
@@ -198,10 +200,13 @@ export const pushBundle = mutation({
 						role: msg.role,
 						text: msg.text,
 						questionJson: msg.questionJson,
+						planJson: msg.planJson,
 						thinking: msg.thinking,
 						confidence: msg.confidence,
 						createdAt: msg.createdAt,
 					});
+				} else if (msg.planJson && !found.planJson) {
+					await ctx.db.patch(found._id, { planJson: msg.planJson });
 				}
 			}
 		}

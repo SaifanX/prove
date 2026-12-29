@@ -10,6 +10,8 @@ export interface SyncMessage {
 	createdAt: string;
 	/** Optional structured question payload authored by mobile/desktop Teaching/Practice. */
 	questionJson?: string;
+	/** Optional learning plan DAG payload synced between desktop and mobile. */
+	planJson?: string;
 	/** Optional learner thinking or confidence captured on question answers. */
 	thinking?: string;
 	confidence?: number;

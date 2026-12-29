@@ -23,6 +23,7 @@ export default defineSchema({
 		role: v.union(v.literal("user"), v.literal("assistant")),
 		text: v.string(),
 		questionJson: v.optional(v.string()),
+		planJson: v.optional(v.string()),
 		answerJson: v.optional(v.string()),
 		thinking: v.optional(v.string()),
 		confidence: v.optional(v.number()),

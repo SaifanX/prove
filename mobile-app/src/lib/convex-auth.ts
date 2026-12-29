@@ -275,6 +275,7 @@ export async function convexSyncBundle(): Promise<ConvexSyncResult> {
 				role: m.role,
 				text: m.text,
 				...(m.questionJson !== undefined ? { questionJson: m.questionJson } : {}),
+				...(m.planJson !== undefined ? { planJson: m.planJson } : {}),
 				...(m.thinking !== undefined ? { thinking: m.thinking } : {}),
 				...(m.confidence !== undefined ? { confidence: m.confidence } : {}),
 				createdAt: m.createdAt,
