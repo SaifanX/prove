@@ -71,7 +71,7 @@ export function AuthScreen({
 				>
 					<View style={styles.brandBlock}>
 						<LhMark size={40} primary={theme.text} muted={theme.textMuted} />
-						<Text style={[styles.title, { color: theme.text }]}>LearnHarness</Text>
+						<Text style={[styles.title, { color: theme.text }]}>Prove</Text>
 						<Text style={[styles.subtitle, { color: theme.textMuted }]}>
 							{mode === "signup"
 								? "Create an account to sync your lessons, graph, and flashcards across devices."

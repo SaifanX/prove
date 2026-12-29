@@ -359,7 +359,7 @@ function MobileAppShell() {
 						? "Study"
 						: route === "settings"
 							? "Settings"
-							: "LearnHarness";
+							: "Prove";
 
 	// 1:1 left-edge swipe-in gesture to open drawer (or back in Settings), plus swipe-left to close drawer
 	// Must stay ABOVE early returns so hook order is always identical.

@@ -1073,7 +1073,7 @@ export function ChatScreen({
 					<TextInput
 						value={input}
 						onChangeText={setInput}
-						placeholder={isRecording ? "Listening… tap mic to stop" : transcribing ? "Transcribing…" : pdf ? "Ask about this PDF…" : image ? "Ask about this photo…" : "Ask LearnHarness…"}
+						placeholder={isRecording ? "Listening… tap mic to stop" : transcribing ? "Transcribing…" : pdf ? "Ask about this PDF…" : image ? "Ask about this photo…" : "Ask Prove…"}
 						placeholderTextColor={isRecording ? theme.error : theme.textMuted}
 						multiline
 						style={[styles.pillInput, { color: theme.text }]}
