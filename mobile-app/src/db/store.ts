@@ -16,7 +16,8 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 				title TEXT NOT NULL,
 				kind TEXT NOT NULL,
 				created_at TEXT NOT NULL,
-				updated_at TEXT NOT NULL
+				updated_at TEXT NOT NULL,
+				pinned INTEGER DEFAULT 0
 			);
 			CREATE TABLE IF NOT EXISTS messages (
 				id TEXT PRIMARY KEY,
@@ -25,6 +26,7 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 				text TEXT NOT NULL,
 				question_json TEXT,
 				answer_json TEXT,
+				plan_json TEXT,
 				thinking TEXT,
 				confidence INTEGER,
 				created_at TEXT NOT NULL,
@@ -80,6 +82,7 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN thinking TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN confidence INTEGER"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN answer_json TEXT"); } catch { /* exists */ }
+		try { await db.execAsync("ALTER TABLE messages ADD COLUMN plan_json TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE chats ADD COLUMN pinned INTEGER DEFAULT 0"); } catch { /* exists */ }
 		try {
 			await db.execAsync(`
@@ -438,7 +441,7 @@ export async function exportLocalBundle(): Promise<SyncBundle> {
 		),
 		db.getAllAsync<{
 			id: string; chat_id: string; role: string; text: string; question_json: string | null;
-			thinking: string | null; confidence: number | null; created_at: string;
+			plan_json: string | null; thinking: string | null; confidence: number | null; created_at: string;
 		}>("SELECT * FROM messages ORDER BY created_at ASC"),
 		listGraphNodes(),
 		listGraphChains(),
@@ -457,6 +460,7 @@ export async function exportLocalBundle(): Promise<SyncBundle> {
 			role: m.role === "assistant" ? "assistant" : "user",
 			text: m.text,
 			questionJson: m.question_json ?? undefined,
+			planJson: m.plan_json ?? undefined,
 			thinking: m.thinking ?? undefined,
 			confidence: typeof m.confidence === "number" ? m.confidence : undefined,
 			createdAt: m.created_at,
@@ -548,9 +552,12 @@ export async function mergeRemoteBundle(bundle: SyncBundle): Promise<{ chats: nu
 			// Deduplicate strictly by message.id so repeated replies like "I don't know." are never dropped
 			for (const msg of chat.messages) {
 				await db.runAsync(
-					"INSERT OR IGNORE INTO messages (id, chat_id, role, text, question_json, thinking, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-					[msg.id, chat.id, msg.role, msg.text, msg.questionJson ?? null, msg.thinking ?? null, msg.confidence ?? null, msg.createdAt],
+					"INSERT OR IGNORE INTO messages (id, chat_id, role, text, question_json, plan_json, thinking, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+					[msg.id, chat.id, msg.role, msg.text, msg.questionJson ?? null, msg.planJson ?? null, msg.thinking ?? null, msg.confidence ?? null, msg.createdAt],
 				);
+				if (msg.planJson) {
+					await db.runAsync("UPDATE messages SET plan_json = ? WHERE id = ? AND plan_json IS NULL", [msg.planJson, msg.id]);
+				}
 			}
 		}
 
