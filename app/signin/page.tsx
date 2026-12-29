@@ -22,7 +22,7 @@ export default function SignInPage() {
 			<div className="w-full max-w-sm rounded-xl border border-border bg-card p-6 shadow-sm">
 				<div className="mb-6 space-y-1 text-center">
 					<h1 className="font-mono text-lg font-semibold tracking-tight text-foreground">
-						Sign in to LearnHarness
+						Sign in to Prove
 					</h1>
 					<p className="text-xs text-muted-foreground">
 						Sync your lessons, knowledge graph, and flashcards across desktop and mobile.
