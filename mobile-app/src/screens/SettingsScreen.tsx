@@ -203,6 +203,14 @@ export function SettingsScreen({
 			await saveProviderConfig(cfg);
 			const models = await listProviderModels(cfg);
 			setAvailableModels(models);
+			if (models.length > 0) {
+				const updated: ProviderConfig = {
+					...cfg,
+					cachedModels: { ...(cfg.cachedModels ?? {}), [cfg.activeProvider]: models },
+				};
+				setCfg(updated);
+				await saveProviderConfig(updated);
+			}
 			if (models.length === 0) dialog.toast("No chat models returned", "error");
 			else dialog.toast(`Found ${models.length} models`, "success");
 		} catch (err) {

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
-import { Plus, Search, Trash2, X } from "lucide-react-native";
+import { Pencil, Plus, Search, Trash2, X } from "lucide-react-native";
 import { deleteGraphNode, listGraphChains, listGraphNodes, upsertGraphNode } from "../db/store";
 import { useTheme } from "../theme/themes";
 import { TYPE } from "../theme/typography";
@@ -15,6 +15,7 @@ export function GraphScreen({ onGraphChange }: { onGraphChange?: () => void }) {
 	const [chains, setChains] = useState<SyncGraphChain[]>([]);
 	const [query, setQuery] = useState("");
 	const [selected, setSelected] = useState<SyncGraphNode | null>(null);
+	const [editingNode, setEditingNode] = useState<SyncGraphNode | null>(null);
 	const [adding, setAdding] = useState(false);
 	const [name, setName] = useState("");
 	const [statement, setStatement] = useState("");
@@ -41,13 +42,27 @@ export function GraphScreen({ onGraphChange }: { onGraphChange?: () => void }) {
 
 	const saveNode = async () => {
 		if (!name.trim() || !statement.trim()) return;
-		await upsertGraphNode({ name, statement });
+		await upsertGraphNode({
+			id: editingNode?.id,
+			name,
+			statement,
+			sessionId: editingNode?.sessionId,
+		});
 		setName("");
 		setStatement("");
+		setEditingNode(null);
 		setAdding(false);
 		await refresh();
 		onGraphChange?.();
-		dialog.toast("Proposition saved locally", "success");
+		dialog.toast(editingNode ? "Proposition updated" : "Proposition saved locally", "success");
+	};
+
+	const openEditNode = (node: SyncGraphNode) => {
+		setSelected(null);
+		setEditingNode(node);
+		setName(node.name);
+		setStatement(node.statement);
+		setAdding(true);
 	};
 
 	const removeNode = async (node: SyncGraphNode) => {
@@ -159,20 +174,28 @@ export function GraphScreen({ onGraphChange }: { onGraphChange?: () => void }) {
 								</View>
 							);
 						})()}
-						<Pressable style={styles.deleteBtn} onPress={() => selected && void removeNode(selected)}>
-							<Trash2 color={theme.error} size={15} />
-							<Text style={{ color: theme.error, fontSize: 13, fontWeight: "600" }}>Delete node</Text>
-						</Pressable>
+						<View style={{ flexDirection: "row", alignItems: "center", gap: 18, paddingTop: 4 }}>
+							<Pressable style={styles.deleteBtn} onPress={() => selected && openEditNode(selected)}>
+								<Pencil color={theme.text} size={15} />
+								<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>Edit</Text>
+							</Pressable>
+							<Pressable style={styles.deleteBtn} onPress={() => selected && void removeNode(selected)}>
+								<Trash2 color={theme.error} size={15} />
+								<Text style={{ color: theme.error, fontSize: 13, fontWeight: "600" }}>Delete</Text>
+							</Pressable>
+						</View>
 					</Pressable>
 				</Pressable>
 			</Modal>
 
-			<Modal visible={adding} transparent animationType="fade" onRequestClose={() => setAdding(false)}>
-				<Pressable style={styles.modalBg} onPress={() => setAdding(false)}>
+			<Modal visible={adding} transparent animationType="fade" onRequestClose={() => { setAdding(false); setEditingNode(null); }}>
+				<Pressable style={styles.modalBg} onPress={() => { setAdding(false); setEditingNode(null); }}>
 					<Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={(e) => e.stopPropagation()}>
 						<View style={styles.modalHeader}>
-							<Text style={[styles.modalTitle, { color: theme.text }]}>Add Proposition</Text>
-							<Pressable onPress={() => setAdding(false)}><X color={theme.textMuted} size={18} /></Pressable>
+							<Text style={[styles.modalTitle, { color: theme.text }]}>
+								{editingNode ? "Edit Proposition" : "Add Proposition"}
+							</Text>
+							<Pressable onPress={() => { setAdding(false); setEditingNode(null); }}><X color={theme.textMuted} size={18} /></Pressable>
 						</View>
 						<TextInput
 							value={name}

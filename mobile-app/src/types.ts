@@ -121,6 +121,7 @@ export interface ProviderConfig {
 	sttProvider?: SttProvider;
 	groqKey?: string;
 	deepgramKey?: string;
+	cachedModels?: Partial<Record<ProviderId, string[]>>;
 	agent?: AgentConfig;
 }
 

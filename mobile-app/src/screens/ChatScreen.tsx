@@ -27,12 +27,14 @@ import {
 	BookmarkPlus,
 	ChevronDown,
 	ChevronRight,
+	Copy,
 	FileText,
 	Layers,
 	Mic,
 	MoreVertical,
 	PanelLeftOpen,
 	Plus,
+	RefreshCw,
 	RotateCcw,
 	Settings2,
 	Square,
@@ -54,6 +56,7 @@ import {
 import { callAiProvider, estimateChatCost, getActiveModelLabel, getModelSpecs } from "../ai/providers";
 import { buildToolContext } from "../ai/tools";
 import { transcribeAudioFile } from "../lib/voice";
+import { scheduleCloudSync } from "../lib/convex-auth";
 import { DEFAULT_AGENT_CONFIG, DEFAULT_PROVIDER_CONFIG, loadProviderConfig, saveProviderConfig } from "../lib/secure-config";
 import { haptic } from "../lib/haptics";
 import { useTheme } from "../theme/themes";
@@ -233,18 +236,24 @@ const QuestionCard = React.memo(function QuestionCard({
 
 const MessageRow = React.memo(function MessageRow({
 	item,
+	isLastAssistant,
 	alreadyAnswered,
 	sending,
 	onSubmitAnswer,
 	onMakeFlashcard,
 	onQuickSaveCard,
+	onCopyText,
+	onRegenerate,
 }: {
 	item: SyncMessage;
+	isLastAssistant: boolean;
 	alreadyAnswered: boolean;
 	sending: boolean;
 	onSubmitAnswer: (summary: string, thinking?: string, confidence?: number) => void;
 	onMakeFlashcard: (item: SyncMessage) => void;
 	onQuickSaveCard: (front: string, back: string) => void;
+	onCopyText: (text: string) => void;
+	onRegenerate: () => void;
 }) {
 	const { theme } = useTheme();
 	const [showThinking, setShowThinking] = useState(false);
@@ -305,10 +314,20 @@ const MessageRow = React.memo(function MessageRow({
 				/>
 			)}
 			<View style={styles.actionBar}>
+				<Pressable onPress={() => onCopyText(item.text)} style={[styles.actionBtn, { borderColor: theme.hairline }]} hitSlop={6}>
+					<Copy color={theme.textMuted} size={12} />
+					<Text style={[styles.actionText, { color: theme.textMuted }]}>Copy</Text>
+				</Pressable>
 				<Pressable onPress={() => onMakeFlashcard(item)} style={[styles.actionBtn, { borderColor: theme.hairline }]} hitSlop={6}>
 					<Layers color={theme.textMuted} size={12} />
 					<Text style={[styles.actionText, { color: theme.textMuted }]}>Make Flashcard</Text>
 				</Pressable>
+				{isLastAssistant && !sending && (
+					<Pressable onPress={onRegenerate} style={[styles.actionBtn, { borderColor: theme.hairline }]} hitSlop={6}>
+						<RefreshCw color={theme.textMuted} size={12} />
+						<Text style={[styles.actionText, { color: theme.textMuted }]}>Regenerate</Text>
+					</Pressable>
+				)}
 			</View>
 		</View>
 	);
@@ -610,6 +629,7 @@ export function ChatScreen({
 				onTitleChange?.();
 				dialog.toast(`+${reply.extractedNodes.length} added to Knowledge Graph`, "success");
 			}
+			scheduleCloudSync();
 		} catch (err) {
 			const message = err instanceof Error ? err.message : "Could not reach AI provider.";
 			if (message !== "Stopped.") {
@@ -779,18 +799,42 @@ export function ChatScreen({
 		});
 	};
 
+	const handleCopyText = useCallback(async (text: string) => {
+		haptic.tap();
+		await Share.share({ message: text }).catch(() => {});
+	}, []);
+
+	const handleRegenerate = useCallback(() => {
+		if (!chat || sending) return;
+		const lastUser = [...chat.messages].reverse().find((m) => m.role === "user");
+		if (!lastUser) return;
+		haptic.tap();
+		void sendTurn(lastUser.text, lastUser.thinking, lastUser.confidence);
+	}, [chat, sending, sendTurn]);
+
+	const lastAssistantId = useMemo(() => {
+		const list = chat?.messages ?? [];
+		for (let i = list.length - 1; i >= 0; i--) {
+			if (list[i]!.role === "assistant") return list[i]!.id;
+		}
+		return null;
+	}, [chat?.messages]);
+
 	const renderItem = useCallback(
 		({ item }: { item: SyncMessage }) => (
 			<MessageRow
 				item={item}
+				isLastAssistant={item.id === lastAssistantId}
 				alreadyAnswered={answeredIds.has(item.id)}
 				sending={sending}
 				onSubmitAnswer={(summary, thinking, conf) => void sendTurn(summary, thinking, conf)}
 				onMakeFlashcard={(m) => void handleMakeFlashcard(m)}
 				onQuickSaveCard={(f, b) => void handleQuickSaveCard(f, b)}
+				onCopyText={(t) => void handleCopyText(t)}
+				onRegenerate={handleRegenerate}
 			/>
 		),
-		[answeredIds, sending, sendTurn, handleMakeFlashcard, handleQuickSaveCard],
+		[lastAssistantId, answeredIds, sending, sendTurn, handleMakeFlashcard, handleQuickSaveCard, handleCopyText, handleRegenerate],
 	);
 
 	const chatChars = useMemo(

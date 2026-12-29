@@ -23,6 +23,17 @@ export function AuthGate({ children }: { children: ReactNode }) {
 		}
 	}, [isLoading, isAuthenticated, isPublic, pathname, router]);
 
+	// Silent background Convex cloud sync on launch + every 90s while signed in
+	useEffect(() => {
+		if (!isAuthenticated || isPublic) return;
+		const syncOnce = () => {
+			void fetch("/api/convex-sync", { method: "POST" }).catch(() => {});
+		};
+		syncOnce();
+		const id = setInterval(syncOnce, 90_000);
+		return () => clearInterval(id);
+	}, [isAuthenticated, isPublic]);
+
 	if (isPublic) return <>{children}</>;
 
 	if (isLoading || !isAuthenticated) {

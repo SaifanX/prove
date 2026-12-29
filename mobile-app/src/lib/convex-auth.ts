@@ -346,3 +346,21 @@ export async function convexSyncBundle(): Promise<ConvexSyncResult> {
 		throw err;
 	}
 }
+
+let syncTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Debounced silent background sync triggered after local edits (turns, reviews, graph). */
+export function scheduleCloudSync(onSynced?: () => void, delayMs = 3500): void {
+	if (syncTimer) clearTimeout(syncTimer);
+	syncTimer = setTimeout(() => {
+		syncTimer = null;
+		void (async () => {
+			try {
+				const sess = await loadConvexSession();
+				if (!sess) return;
+				await convexSyncBundle();
+				onSynced?.();
+			} catch { /* offline: next launch or edit will push local changes */ }
+		})();
+	}, delayMs);
+}

@@ -10,6 +10,7 @@ export const auth = setupConvexAuthServer({
 		api.auth.signUpWithUsernamePassword,
 	],
 	cookieOptions: {
-		secure: process.env.NODE_ENV === "production",
+		// Allow http://localhost and http://<LAN-IP>:3456 unless deployed behind HTTPS
+		secure: process.env.CONVEX_SECURE_COOKIES === "1",
 	},
 });

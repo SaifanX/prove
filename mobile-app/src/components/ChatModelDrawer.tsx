@@ -75,6 +75,7 @@ export function ChatModelDrawer({
 	const activeThinking: ThinkingLevel = config.agent?.strongThinking ?? "medium";
 
 	const modelList: string[] = (() => {
+		const cached = config.cachedModels?.[config.activeProvider] ?? [];
 		const base =
 			config.activeProvider === "gemini"
 				? ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
@@ -83,7 +84,7 @@ export function ChatModelDrawer({
 					: config.activeProvider === "anthropic"
 						? ["claude-sonnet-4-20250514", "claude-3-5-haiku-latest"]
 						: [config.customModel.trim()].filter(Boolean);
-		return [...new Set([activeModel, ...base].filter(Boolean))];
+		return [...new Set([activeModel, ...cached, ...base].filter(Boolean))];
 	})();
 
 	return (

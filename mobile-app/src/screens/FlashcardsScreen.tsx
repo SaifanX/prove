@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Animated, FlatList, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Plus, Trash2, X } from "lucide-react-native";
 import { deleteFlashcard, listFlashcards, makeId, saveFlashcard } from "../db/store";
+import { scheduleCloudSync } from "../lib/convex-auth";
 import { formatInterval, isLeech, reviewFlashcard, type Rating } from "../lib/fsrs";
 import { haptic } from "../lib/haptics";
 import { useTheme } from "../theme/themes";
@@ -16,6 +17,7 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 	const [reviewing, setReviewing] = useState(false);
 	const [showBack, setShowBack] = useState(false);
 	const [adding, setAdding] = useState(false);
+	const [editingCard, setEditingCard] = useState<SyncFlashcard | null>(null);
 	const [deck, setDeck] = useState("General");
 	const [front, setFront] = useState("");
 	const [back, setBack] = useState("");
@@ -45,6 +47,7 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 		else if (rating === 4) haptic.success();
 		else haptic.tap();
 		await saveFlashcard(reviewFlashcard(current, rating));
+		scheduleCloudSync();
 		drag.setValue({ x: 0, y: 0 });
 		setSwipeHint(null);
 		hintRef.current = null;
@@ -93,26 +96,46 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 		}),
 	).current;
 
-	const createCard = async () => {
+	const saveCardForm = async () => {
 		if (!front.trim() || !back.trim()) return;
 		const now = new Date().toISOString();
-		await saveFlashcard({
-			id: makeId("fc"),
-			deck: deck.trim() || "General",
-			front: front.trim(),
-			back: back.trim(),
-			dueAt: now,
-			intervalDays: 0,
-			ease: 2.5,
-			reps: 0,
-			lapses: 0,
-			updatedAt: now,
-		});
+		if (editingCard) {
+			await saveFlashcard({
+				...editingCard,
+				deck: deck.trim() || "General",
+				front: front.trim(),
+				back: back.trim(),
+				updatedAt: now,
+			});
+		} else {
+			await saveFlashcard({
+				id: makeId("fc"),
+				deck: deck.trim() || "General",
+				front: front.trim(),
+				back: back.trim(),
+				dueAt: now,
+				intervalDays: 0,
+				ease: 2.5,
+				reps: 0,
+				lapses: 0,
+				updatedAt: now,
+			});
+		}
 		setFront("");
 		setBack("");
+		setEditingCard(null);
 		setAdding(false);
 		await refresh();
-		dialog.toast("Flashcard saved locally", "success");
+		scheduleCloudSync();
+		dialog.toast(editingCard ? "Flashcard updated" : "Flashcard saved locally", "success");
+	};
+
+	const openEditCard = (card: SyncFlashcard) => {
+		setEditingCard(card);
+		setDeck(card.deck);
+		setFront(card.front);
+		setBack(card.back);
+		setAdding(true);
 	};
 
 	const removeCard = async (card: SyncFlashcard) => {
@@ -281,12 +304,13 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 				contentContainerStyle={styles.listContent}
 				renderItem={({ item }) => (
 					<Pressable
+						onPress={() => openEditCard(item)}
 						onLongPress={() => void removeCard(item)}
 						style={[styles.row, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
 					>
 						<View style={{ flex: 1 }}>
 							<Text style={[styles.deckLabel, { color: theme.textMuted }]}>{item.deck.toUpperCase()}</Text>
-							<Text style={[styles.rowTitle, { color: theme.text }]}>{item.front}</Text>
+							<Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={2}>{item.front}</Text>
 							<Text style={[styles.rowMeta, { color: theme.textMuted }]}>
 								{Date.parse(item.dueAt) <= Date.now() ? "Due now" : `In ${formatInterval(item.intervalDays)}`}
 							</Text>
@@ -303,13 +327,15 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 				}
 			/>
 
-			<Modal visible={adding} transparent animationType="fade" onRequestClose={() => setAdding(false)}>
+			<Modal visible={adding} transparent animationType="fade" onRequestClose={() => { setAdding(false); setEditingCard(null); }}>
 				<KeyboardAvoidingView style={styles.modalBg} behavior={Platform.OS === "ios" ? "padding" : "height"}>
-					<Pressable style={styles.modalBackdropInner} onPress={() => setAdding(false)}>
+					<Pressable style={styles.modalBackdropInner} onPress={() => { setAdding(false); setEditingCard(null); }}>
 						<Pressable style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={(e) => e.stopPropagation()}>
 							<View style={styles.modalHeader}>
-								<Text style={[styles.modalTitle, { color: theme.text }]}>New Flashcard</Text>
-								<Pressable onPress={() => setAdding(false)}><X color={theme.textMuted} size={18} /></Pressable>
+								<Text style={[styles.modalTitle, { color: theme.text }]}>
+									{editingCard ? "Edit Flashcard" : "New Flashcard"}
+								</Text>
+								<Pressable onPress={() => { setAdding(false); setEditingCard(null); }}><X color={theme.textMuted} size={18} /></Pressable>
 							</View>
 							<TextInput
 								value={deck}
@@ -334,8 +360,10 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 								multiline
 								style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text, minHeight: 72 }]}
 							/>
-							<Pressable style={[styles.saveBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void createCard()}>
-								<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 14 }}>Save card</Text>
+							<Pressable style={[styles.saveBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void saveCardForm()}>
+								<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 14 }}>
+									{editingCard ? "Update card" : "Save card"}
+								</Text>
 							</Pressable>
 						</Pressable>
 					</Pressable>
