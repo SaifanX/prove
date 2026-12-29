@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+	ActivityIndicator,
 	FlatList,
 	Image,
 	KeyboardAvoidingView,
 	Modal,
 	Platform,
 	Pressable,
+	ScrollView,
 	Share,
 	StyleSheet,
 	Text,
@@ -19,9 +21,6 @@ import * as DocumentPicker from "expo-document-picker";
 import * as FileSystemLegacy from "expo-file-system/legacy";
 import { AudioModule, RecordingPresets, useAudioRecorder } from "expo-audio";
 import {
-	ActivityIndicator,
-} from "react-native";
-import {
 	ArrowDown,
 	ArrowUp,
 	BookmarkPlus,
@@ -29,6 +28,7 @@ import {
 	ChevronRight,
 	Copy,
 	FileText,
+	ImagePlus,
 	Layers,
 	Mic,
 	MoreVertical,
@@ -63,7 +63,8 @@ import { useTheme } from "../theme/themes";
 import { useDialog } from "../components/DialogProvider";
 import { MarkdownText } from "../components/MarkdownText";
 import { ChatModelDrawer } from "../components/ChatModelDrawer";
-import type { ProviderConfig, StructuredQuestion, SyncChat, SyncMessage, ThinkingLevel } from "../types";
+import { PlanGraphBlock } from "../components/PlanGraphBlock";
+import type { PlanBlockData, ProviderConfig, StructuredQuestion, SyncChat, SyncMessage, ThinkingLevel } from "../types";
 
 const CONFIDENCE_STOPS = [0, 25, 50, 75, 100] as const;
 
@@ -72,12 +73,18 @@ const QuestionCard = React.memo(function QuestionCard({
 	alreadyAnswered,
 	onSubmitAnswer,
 	onQuickSaveCard,
+	onAttachInQuestion,
+	attachedImageUri,
+	onClearAttachedImage,
 	disabled,
 }: {
 	q: StructuredQuestion;
 	alreadyAnswered: boolean;
 	onSubmitAnswer: (summary: string, thinking?: string, confidence?: number) => void;
 	onQuickSaveCard: (front: string, back: string) => void;
+	onAttachInQuestion?: () => void;
+	attachedImageUri?: string | null;
+	onClearAttachedImage?: () => void;
 	disabled: boolean;
 }) {
 	const { theme } = useTheme();
@@ -89,7 +96,7 @@ const QuestionCard = React.memo(function QuestionCard({
 	const [savedCard, setSavedCard] = useState(false);
 	const submitted = alreadyAnswered || localSubmitted;
 
-	const canSubmit = !disabled && !submitted && (dontKnow || picked !== null || (!q.options?.length && thinking.trim().length > 0));
+	const canSubmit = !disabled && !submitted && (dontKnow || picked !== null || Boolean(attachedImageUri) || (!q.options?.length && thinking.trim().length > 0));
 
 	const handleSubmit = () => {
 		if (!canSubmit) return;
@@ -191,6 +198,16 @@ const QuestionCard = React.memo(function QuestionCard({
 
 			{!submitted && (
 				<>
+					{attachedImageUri && (
+						<View style={styles.thumbRow}>
+							<Image source={{ uri: attachedImageUri }} style={styles.thumb} />
+							{onClearAttachedImage && (
+								<Pressable onPress={onClearAttachedImage} style={[styles.thumbRemove, { backgroundColor: theme.background }]}>
+									<X color={theme.text} size={12} />
+								</Pressable>
+							)}
+						</View>
+					)}
 					<TextInput
 						value={thinking}
 						onChangeText={setThinking}
@@ -199,15 +216,26 @@ const QuestionCard = React.memo(function QuestionCard({
 						multiline
 						style={[styles.thinkingInput, { backgroundColor: theme.background, borderColor: theme.hairline, color: theme.text }]}
 					/>
-					<Pressable
-						disabled={!canSubmit}
-						onPress={handleSubmit}
-						style={[styles.submitBtn, { backgroundColor: canSubmit ? theme.primaryBg : theme.hairline }]}
-					>
-						<Text style={{ color: canSubmit ? theme.primaryFg : theme.textMuted, fontSize: 13, fontWeight: "600" }}>
-							Submit answer
-						</Text>
-					</Pressable>
+					<View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+						{onAttachInQuestion && (
+							<Pressable
+								onPress={onAttachInQuestion}
+								style={[styles.qAttachBtn, { borderColor: theme.hairline, backgroundColor: theme.background }]}
+								hitSlop={6}
+							>
+								<ImagePlus color={theme.textMuted} size={16} />
+							</Pressable>
+						)}
+						<Pressable
+							disabled={!canSubmit}
+							onPress={handleSubmit}
+							style={[styles.submitBtn, { flex: 1, backgroundColor: canSubmit ? theme.primaryBg : theme.hairline }]}
+						>
+							<Text style={{ color: canSubmit ? theme.primaryFg : theme.textMuted, fontSize: 13, fontWeight: "600" }}>
+								Submit answer
+							</Text>
+						</Pressable>
+					</View>
 				</>
 			)}
 
@@ -266,6 +294,15 @@ const MessageRow = React.memo(function MessageRow({
 		}
 	}, [item.questionJson]);
 
+	const parsedPlan = useMemo<PlanBlockData | null>(() => {
+		if (!item.planJson) return null;
+		try {
+			return JSON.parse(item.planJson) as PlanBlockData;
+		} catch {
+			return null;
+		}
+	}, [item.planJson]);
+
 	if (item.role === "user") {
 		return (
 			<View style={[styles.userBubble, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
@@ -303,8 +340,10 @@ const MessageRow = React.memo(function MessageRow({
 					) : null}
 				</Pressable>
 			) : null}
+			{parsedPlan && <PlanGraphBlock plan={parsedPlan} />}
 			<MarkdownText content={item.text} />
-			{parsedQ && (
+			{/* Active unanswered question sits in the Question Dock above composer; once answered, it moves cleanly in transcript */}
+			{parsedQ && alreadyAnswered && (
 				<QuestionCard
 					q={parsedQ}
 					alreadyAnswered={alreadyAnswered}
@@ -520,7 +559,7 @@ export function ChatScreen({
 					},
 				},
 				{
-					label: "Choose from photo library",
+					label: "Upload Screenshot / Photo",
 					onPress: async () => {
 						const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
 						if (!perm.granted) {
@@ -529,12 +568,12 @@ export function ChatScreen({
 						}
 						const res = await ImagePicker.launchImageLibraryAsync({
 							mediaTypes: ["images"],
-							quality: 0.8,
+							quality: 0.85,
 							base64: true,
 						});
 						const asset = res.assets?.[0];
 						if (!res.canceled && asset?.base64) {
-							setImage({ uri: asset.uri, base64: asset.base64, mime: asset.mimeType || "image/jpeg" });
+							setImage({ uri: asset.uri, base64: asset.base64, mime: asset.mimeType || "image/png" });
 						}
 					},
 				},
@@ -618,6 +657,7 @@ export function ChatScreen({
 				text: reply.text,
 				thinking: reply.thinking,
 				questionJson: reply.question ? JSON.stringify(reply.question) : undefined,
+				planJson: reply.plan ? JSON.stringify(reply.plan) : undefined,
 			});
 			haptic.success();
 			setChat((prev) => (prev ? { ...prev, messages: [...prev.messages, aiMsg] } : prev));
@@ -643,7 +683,7 @@ export function ChatScreen({
 			setStreamingText("");
 			setSending(false);
 		}
-	}, [chat, sending, image, onCreated, onTitleChange, dialog]);
+	}, [chat, sending, image, pdf, onCreated, onTitleChange, dialog]);
 
 	const handleMakeFlashcard = useCallback(async (item: SyncMessage) => {
 		const front = await dialog.prompt({
@@ -820,6 +860,22 @@ export function ChatScreen({
 		return null;
 	}, [chat?.messages]);
 
+	// Desktop QuestionDock behavior: latest unanswered question sits docked above the composer;
+	// as soon as answered, it moves cleanly into the main chat transcript.
+	const dockedQuestion = useMemo<{ msg: SyncMessage; q: StructuredQuestion } | null>(() => {
+		const list = chat?.messages ?? [];
+		for (let i = list.length - 1; i >= 0; i--) {
+			const m = list[i]!;
+			if (m.questionJson && !answeredIds.has(m.id)) {
+				try {
+					const q = JSON.parse(m.questionJson) as StructuredQuestion;
+					if (q && typeof q.question === "string") return { msg: m, q };
+				} catch { /* ignore */ }
+			}
+		}
+		return null;
+	}, [chat?.messages, answeredIds]);
+
 	const renderItem = useCallback(
 		({ item }: { item: SyncMessage }) => (
 			<MessageRow
@@ -949,6 +1005,23 @@ export function ChatScreen({
 				>
 					<ArrowDown color={theme.text} size={16} />
 				</Pressable>
+			)}
+
+			{/* Docked Active Question (moves into main chat transcript as soon as submitted!) */}
+			{dockedQuestion && !sending && (
+				<ScrollView style={styles.questionDock} contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 4 }} keyboardShouldPersistTaps="handled">
+					<QuestionCard
+						key={dockedQuestion.msg.id}
+						q={dockedQuestion.q}
+						alreadyAnswered={false}
+						disabled={sending}
+						attachedImageUri={image?.uri}
+						onClearAttachedImage={() => setImage(null)}
+						onAttachInQuestion={openAttachMenu}
+						onSubmitAnswer={(summary, thinking, conf) => void sendTurn(summary, thinking, conf)}
+						onQuickSaveCard={(f, b) => void handleQuickSaveCard(f, b)}
+					/>
+				</ScrollView>
 			)}
 
 			{/* Gemini-style clean pill composer */}
@@ -1113,6 +1186,8 @@ const styles = StyleSheet.create({
 	submitBtn: { borderRadius: 9, paddingVertical: 10, alignItems: "center", marginTop: 2 },
 	qExplainBox: { borderTopWidth: 1, paddingTop: 10, marginTop: 4, gap: 4 },
 	qExplainLabel: { fontSize: 10, fontWeight: "700", letterSpacing: 1.2 },
+	qAttachBtn: { width: 38, height: 38, borderRadius: 9, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+	questionDock: { maxHeight: "46%" },
 	composerOuter: { paddingHorizontal: 14, paddingBottom: 12, paddingTop: 6, gap: 6 },
 	pdfChip: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7 },
 	composerPill: { flexDirection: "row", alignItems: "center", borderRadius: 28, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 6, gap: 6 },

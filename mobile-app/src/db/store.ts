@@ -201,7 +201,7 @@ export async function getChatWithMessages(chatId: string): Promise<SyncChat | nu
 	);
 	if (!row) return null;
 	const msgs = await db.getAllAsync<{
-		id: string; role: string; text: string; question_json: string | null;
+		id: string; role: string; text: string; question_json: string | null; plan_json: string | null;
 		thinking: string | null; confidence: number | null; created_at: string;
 	}>("SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at ASC", [chatId]);
 	return {
@@ -215,6 +215,7 @@ export async function getChatWithMessages(chatId: string): Promise<SyncChat | nu
 			role: m.role === "assistant" ? "assistant" : "user",
 			text: m.text,
 			questionJson: m.question_json ?? undefined,
+			planJson: m.plan_json ?? undefined,
 			thinking: m.thinking ?? undefined,
 			confidence: typeof m.confidence === "number" ? m.confidence : undefined,
 			createdAt: m.created_at,
@@ -264,10 +265,11 @@ export async function addMessage(
 	const id = message.id ?? makeId("msg");
 	const createdAt = message.createdAt ?? new Date().toISOString();
 	await db.runAsync(
-		"INSERT OR IGNORE INTO messages (id, chat_id, role, text, question_json, thinking, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT OR IGNORE INTO messages (id, chat_id, role, text, question_json, plan_json, thinking, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		[
 			id, chatId, message.role, message.text,
 			message.questionJson ?? null,
+			message.planJson ?? null,
 			message.thinking ?? null,
 			typeof message.confidence === "number" ? message.confidence : null,
 			createdAt,
@@ -279,6 +281,7 @@ export async function addMessage(
 		role: message.role,
 		text: message.text,
 		questionJson: message.questionJson,
+		planJson: message.planJson,
 		thinking: message.thinking,
 		confidence: message.confidence,
 		createdAt,

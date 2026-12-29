@@ -1,11 +1,24 @@
 export type ProviderId = "gemini" | "openai" | "anthropic" | "custom";
 
+export interface PlanStepNode {
+	id: string;
+	label: string;
+	status?: "done" | "current" | "pending";
+	parents?: string[];
+}
+
+export interface PlanBlockData {
+	title?: string;
+	steps: PlanStepNode[];
+}
+
 export interface SyncMessage {
 	id: string;
 	role: "user" | "assistant";
 	text: string;
 	createdAt: string;
 	questionJson?: string;
+	planJson?: string;
 	thinking?: string;
 	confidence?: number;
 }

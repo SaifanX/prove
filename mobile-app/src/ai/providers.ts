@@ -1,4 +1,4 @@
-import type { ProviderConfig, StructuredQuestion, SyncMessage } from "../types";
+import type { PlanBlockData, ProviderConfig, StructuredQuestion, SyncMessage } from "../types";
 
 export interface AiTurnInput {
 	kind: "teach" | "practice";
@@ -22,6 +22,7 @@ export interface AiTurnOutput {
 	text: string;
 	thinking?: string;
 	question?: StructuredQuestion;
+	plan?: PlanBlockData;
 	extractedNodes: ExtractedNodeCandidate[];
 }
 
@@ -59,6 +60,8 @@ export interface ProviderTestResult {
 const TEACH_SYSTEM = `You are LearnHarness, an adaptive tutor using Measure -> Plan -> Teach:
 1. First probe what the learner already knows before explaining.
 2. Build one clear reasoning step at a time. Ask for their thinking rather than giving away answers prematurely.
+When laying out a multi-step study plan or roadmap, you may include ONE JSON block wrapped in <lh_plan>{...}</lh_plan>:
+{"title":"Plan title","steps":[{"id":"1","label":"First step","status":"current"},{"id":"2","label":"Next step","status":"pending","parents":["1"]}]}
 When posing a check or probe question, append ONE JSON block wrapped in <lh_question>{...}</lh_question>:
 {"type":"quiz","question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"..."}
 When a concept/claim is clearly established or taught in your reply, you may also append up to 2 concise knowledge-graph nodes wrapped in <lh_nodes>[{"name":"Short name","statement":"One precise self-contained claim."}]</lh_nodes>.
@@ -71,6 +74,8 @@ function stripPendingTags(raw: string): string {
 	return raw
 		.replace(/<thinking>[\s\S]*?<\/thinking>/gi, "")
 		.replace(/<thinking>[\s\S]*$/i, "")
+		.replace(/<lh_plan>[\s\S]*?<\/lh_plan>/gi, "")
+		.replace(/<lh_plan>[\s\S]*$/i, "")
 		.replace(/<lh_question>[\s\S]*$/i, "")
 		.replace(/<lh_nodes>[\s\S]*$/i, "")
 		.trim();
@@ -80,12 +85,22 @@ function parseStructuredOutput(raw: string): AiTurnOutput {
 	let working = raw;
 	let thinking: string | undefined;
 	let question: StructuredQuestion | undefined;
+	let plan: PlanBlockData | undefined;
 	const extractedNodes: ExtractedNodeCandidate[] = [];
 
 	const tMatch = /<thinking>\s*([\s\S]*?)\s*<\/thinking>/i.exec(working);
 	if (tMatch) {
 		thinking = tMatch[1].trim();
 		working = working.replace(tMatch[0], "").trim();
+	}
+
+	const pMatch = /<lh_plan>\s*([\s\S]*?)\s*<\/lh_plan>/i.exec(working);
+	if (pMatch) {
+		working = working.replace(pMatch[0], "").trim();
+		try {
+			const parsed = JSON.parse(pMatch[1]) as PlanBlockData;
+			if (parsed && Array.isArray(parsed.steps) && parsed.steps.length > 0) plan = parsed;
+		} catch { /* ignore */ }
 	}
 
 	const qMatch = /<lh_question>\s*([\s\S]*?)\s*<\/lh_question>/i.exec(working);
@@ -117,6 +132,7 @@ function parseStructuredOutput(raw: string): AiTurnOutput {
 		text: working.trim() || question?.question || "No response text received.",
 		...(thinking ? { thinking } : {}),
 		question,
+		...(plan ? { plan } : {}),
 		extractedNodes,
 	};
 }
