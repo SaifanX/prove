@@ -65,12 +65,66 @@ function recordTombstones(chats: readonly string[], nodes: readonly string[]): v
 	writeFileAtomicSync(TOMBSTONES_FILE(), JSON.stringify(next, null, 2) + "\n");
 }
 
-function extractMessageParts(msg: LhMessage): { text: string; questionJson?: string } {
+function normalizeDesktopPlan(args: Record<string, unknown>): string | undefined {
+	const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : "Learning Plan";
+	const rawNodes = Array.isArray(args.nodes)
+		? args.nodes
+		: Array.isArray(args.steps)
+			? args.steps
+			: [];
+	if (rawNodes.length === 0) return undefined;
+
+	const rawEdges = Array.isArray(args.edges) ? args.edges : [];
+	const parentsById = new Map<string, string[]>();
+	for (const e of rawEdges) {
+		if (!e || typeof e !== "object") continue;
+		const edge = e as { from?: unknown; to?: unknown; source?: unknown; target?: unknown };
+		const from = typeof edge.from === "string" ? edge.from : typeof edge.source === "string" ? edge.source : "";
+		const to = typeof edge.to === "string" ? edge.to : typeof edge.target === "string" ? edge.target : "";
+		if (!from || !to) continue;
+		const arr = parentsById.get(to) ?? [];
+		if (!arr.includes(from)) arr.push(from);
+		parentsById.set(to, arr);
+	}
+
+	const steps = rawNodes
+		.map((n, idx) => {
+			if (!n || typeof n !== "object") return null;
+			const node = n as { id?: unknown; label?: unknown; title?: unknown; status?: unknown; parents?: unknown; dependsOn?: unknown };
+			const id = typeof node.id === "string" && node.id ? node.id : String(idx + 1);
+			const label = typeof node.label === "string" && node.label.trim()
+				? node.label.trim()
+				: typeof node.title === "string" && node.title.trim()
+					? node.title.trim()
+					: "";
+			if (!label) return null;
+			const status = node.status === "done" || node.status === "current" || node.status === "pending"
+				? node.status
+				: node.status === "completed"
+					? "done"
+					: node.status === "active"
+						? "current"
+						: "pending";
+			const explicitParents = Array.isArray(node.parents)
+				? node.parents.filter((p): p is string => typeof p === "string")
+				: Array.isArray(node.dependsOn)
+					? node.dependsOn.filter((p): p is string => typeof p === "string")
+					: [];
+			const parents = [...new Set([...(parentsById.get(id) ?? []), ...explicitParents])];
+			return { id, label, status, ...(parents.length ? { parents } : {}) };
+		})
+		.filter((x): x is { id: string; label: string; status: "done" | "current" | "pending"; parents?: string[] } => Boolean(x));
+
+	return steps.length > 0 ? JSON.stringify({ title, steps }) : undefined;
+}
+
+function extractMessageParts(msg: LhMessage): { text: string; questionJson?: string; planJson?: string } {
 	const raw = msg as { content?: unknown };
 	if (typeof raw.content === "string") return { text: raw.content };
 	if (!Array.isArray(raw.content)) return { text: "" };
 	const texts: string[] = [];
 	let questionJson: string | undefined;
+	let planJson: string | undefined;
 
 	for (const p of raw.content) {
 		if (!p || typeof p !== "object") continue;
@@ -79,7 +133,10 @@ function extractMessageParts(msg: LhMessage): { text: string; questionJson?: str
 			texts.push(part.text.trim());
 		} else if (part.type === "toolCall" && part.name && part.arguments) {
 			const args = part.arguments;
-			if ((part.name === "quiz" || part.name === "probe" || part.name === "ask_user_question" || part.name === "explain" || part.name === "recall") && typeof args.question === "string") {
+			if ((part.name === "plan" || part.name === "update_plan" || part.name === "set_plan")) {
+				const normalized = normalizeDesktopPlan(args);
+				if (normalized) planJson = normalized;
+			} else if ((part.name === "quiz" || part.name === "probe" || part.name === "ask_user_question" || part.name === "explain" || part.name === "recall") && typeof args.question === "string") {
 				const rawOpts = Array.isArray(args.options) ? args.options : undefined;
 				const options = rawOpts?.map((o) => (typeof o === "string" ? o : String((o as { label?: unknown })?.label ?? ""))).filter(Boolean);
 				const correctIndex = options && typeof args.correctAnswer === "string"
@@ -96,7 +153,7 @@ function extractMessageParts(msg: LhMessage): { text: string; questionJson?: str
 		}
 	}
 
-	return { text: texts.join("\n\n").trim(), questionJson };
+	return { text: texts.join("\n\n").trim(), questionJson, planJson };
 }
 
 function toSyncChat(record: ChatRecord): SyncChat {
@@ -104,11 +161,18 @@ function toSyncChat(record: ChatRecord): SyncChat {
 	for (const msg of record.messages) {
 		const m = msg as { role?: string; timestamp?: number; id?: string };
 		if (m.role !== "user" && m.role !== "assistant") continue;
-		const { text, questionJson } = extractMessageParts(msg);
-		if (!text && !questionJson) continue;
+		const { text, questionJson, planJson } = extractMessageParts(msg);
+		if (!text && !questionJson && !planJson) continue;
 		const id = typeof m.id === "string" && m.id ? m.id : `${record.id}_${messages.length}`;
 		const createdAt = typeof m.timestamp === "number" ? new Date(m.timestamp).toISOString() : record.updatedAt;
-		messages.push({ id, role: m.role, text: text || "Question", createdAt, ...(questionJson ? { questionJson } : {}) });
+		messages.push({
+			id,
+			role: m.role,
+			text: text || (planJson ? "Learning Plan" : "Question"),
+			createdAt,
+			...(questionJson ? { questionJson } : {}),
+			...(planJson ? { planJson } : {}),
+		});
 	}
 	return {
 		id: record.id,
