@@ -20,7 +20,9 @@ import {
 	ArrowUp,
 	BookmarkPlus,
 	ChevronDown,
+	ChevronRight,
 	Layers,
+	Mic,
 	MoreVertical,
 	PanelLeftOpen,
 	Plus,
@@ -42,8 +44,9 @@ import {
 	togglePinChat,
 	upsertGraphNode,
 } from "../db/store";
-import { callAiProvider, getActiveModelLabel } from "../ai/providers";
+import { callAiProvider, estimateChatCost, getActiveModelLabel, getModelSpecs } from "../ai/providers";
 import { DEFAULT_AGENT_CONFIG, DEFAULT_PROVIDER_CONFIG, loadProviderConfig, saveProviderConfig } from "../lib/secure-config";
+import { haptic } from "../lib/haptics";
 import { useTheme } from "../theme/themes";
 import { useDialog } from "../components/DialogProvider";
 import { MarkdownText } from "../components/MarkdownText";
@@ -235,6 +238,7 @@ const MessageRow = React.memo(function MessageRow({
 	onQuickSaveCard: (front: string, back: string) => void;
 }) {
 	const { theme } = useTheme();
+	const [showThinking, setShowThinking] = useState(false);
 	const parsedQ = useMemo<StructuredQuestion | null>(() => {
 		if (!item.questionJson) return null;
 		try {
@@ -260,6 +264,27 @@ const MessageRow = React.memo(function MessageRow({
 
 	return (
 		<View style={styles.assistantBlock}>
+			{item.thinking ? (
+				<Pressable
+					onPress={() => {
+						haptic.select();
+						setShowThinking((v) => !v);
+					}}
+					style={[styles.thinkingBox, { borderColor: theme.hairline, backgroundColor: theme.surface }]}
+				>
+					<View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+						{showThinking ? <ChevronDown color={theme.textMuted} size={13} /> : <ChevronRight color={theme.textMuted} size={13} />}
+						<Text style={{ fontSize: 11, fontWeight: "600", color: theme.textMuted }}>
+							{showThinking ? "Hide thinking" : "Show thinking"}
+						</Text>
+					</View>
+					{showThinking ? (
+						<Text selectable style={{ fontSize: 12, lineHeight: 18, color: theme.textMuted, marginTop: 6, fontStyle: "italic" }}>
+							{item.thinking}
+						</Text>
+					) : null}
+				</Pressable>
+			) : null}
 			<MarkdownText content={item.text} />
 			{parsedQ && (
 				<QuestionCard
@@ -469,8 +494,10 @@ export function ChatScreen({
 			const aiMsg = await addMessage(active.id, {
 				role: "assistant",
 				text: reply.text,
+				thinking: reply.thinking,
 				questionJson: reply.question ? JSON.stringify(reply.question) : undefined,
 			});
+			haptic.success();
 			setChat((prev) => (prev ? { ...prev, messages: [...prev.messages, aiMsg] } : prev));
 
 			if (reply.extractedNodes.length > 0) {
@@ -799,6 +826,17 @@ export function ChatScreen({
 						multiline
 						style={[styles.pillInput, { color: theme.text }]}
 					/>
+					<Pressable
+						onPress={() => {
+							haptic.tap();
+							dialog.toast("Tap the mic icon on your keyboard to dictate straight into this box.", "info");
+						}}
+						style={styles.pillMicBtn}
+						hitSlop={6}
+						accessibilityLabel="Voice dictation"
+					>
+						<Mic color={theme.textMuted} size={19} />
+					</Pressable>
 					{sending ? (
 						<Pressable onPress={handleStop} style={[styles.pillSendBtn, { backgroundColor: theme.error }]}>
 							<Square color="#ffffff" size={12} fill="#ffffff" />
@@ -835,26 +873,56 @@ export function ChatScreen({
 			<Modal visible={usageOpen} transparent animationType="fade" onRequestClose={() => setUsageOpen(false)}>
 				<Pressable style={styles.usageBackdrop} onPress={() => setUsageOpen(false)}>
 					<Pressable style={[styles.usageCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={(e) => e.stopPropagation()}>
-						<View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-							<Text style={{ color: theme.text, fontSize: 16, fontWeight: "600" }}>Session Usage</Text>
-							<Pressable onPress={() => setUsageOpen(false)} hitSlop={8}><X color={theme.textMuted} size={18} /></Pressable>
-						</View>
-						<View style={styles.usageRow}>
-							<Text style={{ color: theme.textMuted, fontSize: 13 }}>Messages</Text>
-							<Text style={{ color: theme.text, fontSize: 14, fontWeight: "600" }}>{chat?.messages.length ?? 0}</Text>
-						</View>
-						<View style={styles.usageRow}>
-							<Text style={{ color: theme.textMuted, fontSize: 13 }}>Estimated tokens</Text>
-							<Text style={{ color: theme.text, fontSize: 14, fontWeight: "600" }}>{Math.round(chatChars / 4).toLocaleString()}</Text>
-						</View>
-						<View style={styles.usageRow}>
-							<Text style={{ color: theme.textMuted, fontSize: 13 }}>Model</Text>
-							<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>{modelLabel}</Text>
-						</View>
-						<View style={styles.usageRow}>
-							<Text style={{ color: theme.textMuted, fontSize: 13 }}>Thinking level</Text>
-							<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>{thinkingShort}</Text>
-						</View>
+						{(() => {
+							const msgs = chat?.messages ?? [];
+							const inChars = msgs.filter((m) => m.role === "user").reduce((s, m) => s + (m.text?.length ?? 0), 0);
+							const outChars = msgs.filter((m) => m.role === "assistant").reduce((s, m) => s + (m.text?.length ?? 0) + (m.thinking?.length ?? 0), 0);
+							const inTok = Math.round(inChars / 4);
+							const outTok = Math.round(outChars / 4);
+							const totalTok = inTok + outTok;
+							const specs = getModelSpecs(modelLabel || "gemini-2.5-flash");
+							const pct = Math.min(100, (totalTok / specs.contextWindow) * 100);
+							const cost = estimateChatCost(modelLabel || "gemini-2.5-flash", inTok, outTok);
+							return (
+								<>
+									<View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+										<Text style={{ color: theme.text, fontSize: 16, fontWeight: "600" }}>Usage & Context</Text>
+										<Pressable onPress={() => setUsageOpen(false)} hitSlop={8}><X color={theme.textMuted} size={18} /></Pressable>
+									</View>
+									<View style={{ gap: 6 }}>
+										<View style={styles.usageRow}>
+											<Text style={{ color: theme.textMuted, fontSize: 12 }}>Context window</Text>
+											<Text style={{ color: theme.text, fontSize: 12, fontWeight: "600" }}>
+												{`${totalTok.toLocaleString()} / ${Math.round(specs.contextWindow / 1000)}k (${pct.toFixed(1)}%)`}
+											</Text>
+										</View>
+										<View style={[styles.barTrack, { backgroundColor: theme.background }]}>
+											<View style={[styles.barFill, { width: `${Math.max(2, pct)}%`, backgroundColor: pct > 80 ? theme.warning : theme.primaryBg }]} />
+										</View>
+									</View>
+									<View style={styles.usageRow}>
+										<Text style={{ color: theme.textMuted, fontSize: 13 }}>Input / Output tokens</Text>
+										<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>
+											{`${inTok.toLocaleString()} / ${outTok.toLocaleString()}`}
+										</Text>
+									</View>
+									<View style={styles.usageRow}>
+										<Text style={{ color: theme.textMuted, fontSize: 13 }}>Estimated cost</Text>
+										<Text style={{ color: theme.success, fontSize: 14, fontWeight: "700" }}>
+											{cost < 0.0001 ? "<$0.0001" : `$${cost.toFixed(4)}`}
+										</Text>
+									</View>
+									<View style={styles.usageRow}>
+										<Text style={{ color: theme.textMuted, fontSize: 13 }}>Messages</Text>
+										<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>{msgs.length}</Text>
+									</View>
+									<View style={styles.usageRow}>
+										<Text style={{ color: theme.textMuted, fontSize: 13 }}>Model · Thinking</Text>
+										<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>{`${modelLabel} · ${thinkingShort}`}</Text>
+									</View>
+								</>
+							);
+						})()}
 					</Pressable>
 				</Pressable>
 			</Modal>
@@ -909,7 +977,11 @@ const styles = StyleSheet.create({
 	modelChip: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4, maxWidth: 180 },
 	errorCard: { borderWidth: 1, borderRadius: 10, padding: 12, marginTop: 4 },
 	errorBtn: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 6 },
-	scrollDownBtn: { position: "absolute", right: 16, bottom: 104, width: 34, height: 34, borderRadius: 99, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+	scrollDownBtn: { position: "absolute", alignSelf: "center", bottom: 86, width: 38, height: 38, borderRadius: 99, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+	thinkingBox: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, marginBottom: 8 },
+	pillMicBtn: { width: 34, height: 34, borderRadius: 99, alignItems: "center", justifyContent: "center" },
+	barTrack: { height: 6, borderRadius: 99, overflow: "hidden" },
+	barFill: { height: "100%", borderRadius: 99 },
 	attachBtn: { padding: 6 },
 	sendBtn: { width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center" },
 });

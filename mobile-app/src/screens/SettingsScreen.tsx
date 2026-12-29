@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import * as Notifications from "expo-notifications";
 import * as ImagePicker from "expo-image-picker";
+import { haptic } from "../lib/haptics";
 import {
 	Bot,
 	CheckCircle2,
@@ -74,11 +75,13 @@ const CONTEXT_CHOICES = [8, 16, 24, 40] as const;
 
 export function SettingsScreen({
 	session,
+	backHandlerRef,
 	onSynced,
 	onSignOut,
 	onRequestAuth,
 }: {
 	session: ConvexSession | null;
+	backHandlerRef?: React.MutableRefObject<(() => boolean) | null>;
 	onSynced?: () => void;
 	onSignOut?: () => void;
 	onRequestAuth?: () => void;
@@ -88,6 +91,25 @@ export function SettingsScreen({
 	const keyboardHeight = useKeyboardHeight();
 
 	const [section, setSection] = useState<SectionId>("menu");
+	const [pickingSlot, setPickingSlot] = useState<"strongModel" | "cheapModel" | "visionModel" | null>(null);
+
+	useEffect(() => {
+		if (!backHandlerRef) return;
+		backHandlerRef.current = () => {
+			if (pickingSlot) {
+				setPickingSlot(null);
+				return true;
+			}
+			if (section !== "menu") {
+				setSection("menu");
+				return true;
+			}
+			return false;
+		};
+		return () => {
+			if (backHandlerRef) backHandlerRef.current = null;
+		};
+	}, [backHandlerRef, section, pickingSlot]);
 	const [cfg, setCfg] = useState<ProviderConfig>(DEFAULT_PROVIDER_CONFIG);
 	const [lastSync, setLastSync] = useState<string | null>(null);
 	const [syncing, setSyncing] = useState(false);
@@ -305,6 +327,7 @@ export function SettingsScreen({
 
 	// ── Level 2: Focused Sub-Screen ───────────────────────────────────────────
 	return (
+		<>
 		<ScrollView
 			style={[styles.root, { backgroundColor: theme.background }]}
 			keyboardShouldPersistTaps="handled"
@@ -522,15 +545,18 @@ export function SettingsScreen({
 							<View key={slot.modelKey} style={{ gap: 6, paddingBottom: 8, borderBottomWidth: 1, borderBottomColor: theme.hairline }}>
 								<Text style={[styles.fieldTitle, { color: theme.text }]}>{slot.label}</Text>
 								<Text style={[styles.hint, { color: theme.textMuted }]}>{slot.hint}</Text>
-								<TextInput
-									value={currentAgent[slot.modelKey] ?? ""}
-									onChangeText={(v) => updateAgent({ [slot.modelKey]: v })}
-									placeholder={currentModelValue || "Provider default"}
-									placeholderTextColor={theme.textMuted}
-									autoCapitalize="none"
-									autoCorrect={false}
-									style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text }]}
-								/>
+								<Pressable
+									onPress={() => {
+										haptic.select();
+										setPickingSlot(slot.modelKey);
+									}}
+									style={[styles.dropdownBtn, { backgroundColor: theme.background, borderColor: theme.border }]}
+								>
+									<Text style={{ color: currentAgent[slot.modelKey] ? theme.text : theme.textMuted, fontSize: 14, flex: 1 }} numberOfLines={1}>
+										{currentAgent[slot.modelKey] || `${currentModelValue || "Provider default"} (default)`}
+									</Text>
+									<ChevronRight color={theme.textMuted} size={15} />
+								</Pressable>
 								<View style={styles.chipRow}>
 									{THINKING_LEVELS.map((lvl) => {
 										const active = (currentAgent[slot.thinkKey] ?? "medium") === lvl;
@@ -847,25 +873,51 @@ export function SettingsScreen({
 			{section === "usage" && (
 				<>
 					{renderBackHeader("Usage")}
-					<View style={[styles.iosGroup, { backgroundColor: theme.surface }]}>
-						{[
-							["Sessions", String(usage?.chats ?? 0)],
-							["Total messages", String(usage?.messages ?? 0)],
-							["Estimated tokens", (usage?.estTokens ?? 0).toLocaleString()],
-							["Knowledge nodes", String(usage?.nodes ?? 0)],
-							["Flashcards", String(usage?.cards ?? 0)],
-						].map(([k, v], idx, arr) => (
-							<View
-								key={k}
-								style={[
-									styles.iosRow,
-									idx < arr.length - 1 && { borderBottomWidth: 1, borderBottomColor: theme.hairline },
-								]}
-							>
-								<Text style={[styles.menuLabel, { color: theme.text, flex: 1 }]}>{k}</Text>
-								<Text style={[styles.menuSub, { color: theme.textMuted, fontSize: 14 }]}>{v}</Text>
-							</View>
-						))}
+					{/* Visual usage breakdown bars */}
+					<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+						<Text style={[styles.groupLabel, { color: theme.textMuted }]}>ACTIVITY MIX</Text>
+						{(() => {
+							const userM = usage?.userMessages ?? 0;
+							const aiM = usage?.assistantMessages ?? 0;
+							const totalM = Math.max(1, userM + aiM);
+							const userPct = (userM / totalM) * 100;
+							return (
+								<View style={{ gap: 6 }}>
+									<View style={styles.rowBetween}>
+										<Text style={{ color: theme.textMuted, fontSize: 12 }}>{`You (${userM})`}</Text>
+										<Text style={{ color: theme.textMuted, fontSize: 12 }}>{`Tutor (${aiM})`}</Text>
+									</View>
+									<View style={[styles.barTrack, { backgroundColor: theme.surfaceAlt }]}>
+										<View style={{ width: `${userPct}%`, height: "100%", backgroundColor: theme.primaryBg }} />
+									</View>
+								</View>
+							);
+						})()}
+						{(() => {
+							const items: [string, number][] = [
+								["Sessions", usage?.chats ?? 0],
+								["Nodes", usage?.nodes ?? 0],
+								["Flashcards", usage?.cards ?? 0],
+							];
+							const max = Math.max(1, ...items.map((x) => x[1]));
+							return items.map(([label, val]) => (
+								<View key={label} style={{ gap: 4 }}>
+									<View style={styles.rowBetween}>
+										<Text style={{ color: theme.text, fontSize: 12, fontWeight: "500" }}>{label}</Text>
+										<Text style={{ color: theme.textMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>{val}</Text>
+									</View>
+									<View style={[styles.barTrack, { backgroundColor: theme.background }]}>
+										<View style={{ width: `${Math.max(val > 0 ? 4 : 0, (val / max) * 100)}%`, height: "100%", backgroundColor: theme.textMuted, borderRadius: 99 }} />
+									</View>
+								</View>
+							));
+						})()}
+						<View style={[styles.rowBetween, { borderTopWidth: 1, borderTopColor: theme.hairline, paddingTop: 10 }]}>
+							<Text style={{ color: theme.textMuted, fontSize: 12 }}>Estimated total tokens</Text>
+							<Text style={{ color: theme.text, fontSize: 14, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
+								{(usage?.estTokens ?? 0).toLocaleString()}
+							</Text>
+						</View>
 					</View>
 
 					<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
@@ -877,6 +929,17 @@ export function SettingsScreen({
 										? `When you say 75%+, you're right ${Math.round((calibration.highConfCorrect / calibration.highConfTotal) * 100)}% of the time (${calibration.highConfCorrect}/${calibration.highConfTotal}).`
 										: `Overall quiz accuracy: ${Math.round((calibration.correct / calibration.total) * 100)}% (${calibration.correct}/${calibration.total}).`}
 								</Text>
+								<View style={{ gap: 4 }}>
+									<View style={styles.rowBetween}>
+										<Text style={{ color: theme.textMuted, fontSize: 11 }}>Overall accuracy</Text>
+										<Text style={{ color: theme.text, fontSize: 11, fontWeight: "600" }}>
+											{`${Math.round((calibration.correct / calibration.total) * 100)}%`}
+										</Text>
+									</View>
+									<View style={[styles.barTrack, { backgroundColor: theme.background }]}>
+										<View style={{ width: `${(calibration.correct / calibration.total) * 100}%`, height: "100%", backgroundColor: theme.success, borderRadius: 99 }} />
+									</View>
+								</View>
 								<Text style={[styles.hint, { color: theme.textMuted }]}>
 									Tracked automatically whenever you submit a quiz with a confidence rating.
 								</Text>
@@ -902,6 +965,24 @@ export function SettingsScreen({
 									await Notifications.requestPermissionsAsync();
 									await refreshPerms();
 								},
+								onTest: async () => {
+									haptic.tap();
+									const p = await Notifications.requestPermissionsAsync();
+									if (!p.granted) {
+										dialog.toast("Allow notifications first", "error");
+										return;
+									}
+									await Notifications.scheduleNotificationAsync({
+										content: {
+											title: "LearnHarness Test",
+											body: "Notifications are working on this phone.",
+										},
+										trigger: null,
+									});
+									await refreshPerms();
+									haptic.success();
+									dialog.toast("Test notification sent!", "success");
+								},
 							},
 							{
 								label: "Camera",
@@ -909,6 +990,16 @@ export function SettingsScreen({
 								onRequest: async () => {
 									await ImagePicker.requestCameraPermissionsAsync();
 									await refreshPerms();
+								},
+								onTest: async () => {
+									haptic.tap();
+									const p = await ImagePicker.requestCameraPermissionsAsync();
+									await refreshPerms();
+									if (!p.granted) {
+										dialog.toast("Camera permission denied", "error");
+										return;
+									}
+									dialog.toast("Camera permission OK", "success");
 								},
 							},
 							{
@@ -918,27 +1009,38 @@ export function SettingsScreen({
 									await ImagePicker.requestMediaLibraryPermissionsAsync();
 									await refreshPerms();
 								},
+								onTest: async () => {
+									haptic.tap();
+									const p = await ImagePicker.requestMediaLibraryPermissionsAsync();
+									await refreshPerms();
+									if (!p.granted) {
+										dialog.toast("Photos permission denied", "error");
+										return;
+									}
+									dialog.toast("Photos & files permission OK", "success");
+								},
 							},
 						]).map((p, idx, arr) => (
-							<Pressable
+							<View
 								key={p.label}
-								onPress={() => void p.onRequest()}
 								style={[
 									styles.iosRow,
 									idx < arr.length - 1 && { borderBottomWidth: 1, borderBottomColor: theme.hairline },
 								]}
 							>
-								<Text style={[styles.menuLabel, { color: theme.text, flex: 1 }]}>{p.label}</Text>
-								<Text
-									style={{
-										fontSize: 12,
-										fontWeight: "600",
-										color: p.status === "granted" ? theme.success : theme.textMuted,
-									}}
+								<Pressable onPress={() => void p.onRequest()} style={{ flex: 1 }}>
+									<Text style={[styles.menuLabel, { color: theme.text }]}>{p.label}</Text>
+									<Text style={{ fontSize: 11, fontWeight: "600", color: p.status === "granted" ? theme.success : theme.textMuted }}>
+										{p.status === "granted" ? "Allowed" : "Tap to allow"}
+									</Text>
+								</Pressable>
+								<Pressable
+									onPress={() => void p.onTest()}
+									style={[styles.presetChip, { borderColor: theme.border, backgroundColor: theme.background, paddingHorizontal: 12, paddingVertical: 6 }]}
 								>
-									{p.status === "granted" ? "Allowed" : "Tap to allow"}
-								</Text>
-							</Pressable>
+									<Text style={{ color: theme.text, fontSize: 12, fontWeight: "600" }}>Test</Text>
+								</Pressable>
+							</View>
 						))}
 					</View>
 					<Pressable
@@ -952,6 +1054,49 @@ export function SettingsScreen({
 				</>
 			)}
 		</ScrollView>
+
+		<Modal visible={Boolean(pickingSlot)} transparent animationType="fade" onRequestClose={() => setPickingSlot(null)}>
+			<Pressable style={styles.pickerBg} onPress={() => setPickingSlot(null)}>
+				<Pressable style={[styles.pickerCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={(e) => e.stopPropagation()}>
+					<Text style={[styles.fieldTitle, { color: theme.text, marginBottom: 4 }]}>
+						Select {pickingSlot === "strongModel" ? "Strong" : pickingSlot === "cheapModel" ? "Cheap" : "Vision"} model
+					</Text>
+					<ScrollView style={{ maxHeight: 340 }}>
+						{(() => {
+							const presets =
+								cfg.activeProvider === "custom"
+									? [cfg.customModel.trim()].filter(Boolean)
+									: MODEL_PRESETS[cfg.activeProvider];
+							const list = [...new Set(["", ...availableModels, ...presets, currentModelValue.trim()])];
+							return list.map((m) => {
+								const label = m || "Use provider default";
+								const active = pickingSlot ? (currentAgent[pickingSlot] ?? "") === m : false;
+								return (
+									<Pressable
+										key={m || "__default__"}
+										onPress={() => {
+											if (pickingSlot) updateAgent({ [pickingSlot]: m });
+											haptic.select();
+											setPickingSlot(null);
+										}}
+										style={[
+											styles.pickerRow,
+											{ borderBottomColor: theme.hairline },
+											active && { backgroundColor: theme.surfaceAlt },
+										]}
+									>
+										<Text style={{ color: active ? theme.text : theme.textMuted, fontSize: 14, fontWeight: active ? "600" : "400" }}>
+											{label}
+										</Text>
+									</Pressable>
+								);
+							});
+						})()}
+					</ScrollView>
+				</Pressable>
+			</Pressable>
+		</Modal>
+		</>
 	);
 }
 
@@ -964,6 +1109,11 @@ const styles = StyleSheet.create({
 	avatarCircle: { width: 84, height: 84, borderRadius: 99, borderWidth: 1, alignItems: "center", justifyContent: "center" },
 	profileName: { fontSize: 22, fontWeight: "700" },
 	syncBarBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 16, paddingVertical: 15 },
+	barTrack: { height: 7, borderRadius: 99, overflow: "hidden" },
+	dropdownBtn: { flexDirection: "row", alignItems: "center", borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 11 },
+	pickerBg: { flex: 1, backgroundColor: "rgba(0,0,0,0.62)", justifyContent: "center", padding: 20 },
+	pickerCard: { borderRadius: 16, borderWidth: 1, padding: 16, gap: 6 },
+	pickerRow: { paddingVertical: 12, paddingHorizontal: 10, borderBottomWidth: 1 },
 	menuRow: { flexDirection: "row", alignItems: "center", gap: 14, borderBottomWidth: 1, paddingVertical: 15 },
 	menuLabel: { fontSize: 15, fontWeight: "600" },
 	menuSub: { fontSize: 11, marginTop: 2 },

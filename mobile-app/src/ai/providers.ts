@@ -17,8 +17,33 @@ export interface ExtractedNodeCandidate {
 
 export interface AiTurnOutput {
 	text: string;
+	thinking?: string;
 	question?: StructuredQuestion;
 	extractedNodes: ExtractedNodeCandidate[];
+}
+
+const MODEL_PRICING_PER_1M: Record<string, { input: number; output: number; contextWindow: number }> = {
+	"gemini-2.5-flash": { input: 0.3, output: 2.5, contextWindow: 1_000_000 },
+	"gemini-2.5-pro": { input: 1.25, output: 10.0, contextWindow: 1_000_000 },
+	"gemini-2.0-flash": { input: 0.1, output: 0.4, contextWindow: 1_000_000 },
+	"gpt-4o-mini": { input: 0.15, output: 0.6, contextWindow: 128_000 },
+	"gpt-4o": { input: 2.5, output: 10.0, contextWindow: 128_000 },
+	"gpt-4.1-mini": { input: 0.4, output: 1.6, contextWindow: 1_000_000 },
+	"claude-sonnet-4-20250514": { input: 3.0, output: 15.0, contextWindow: 200_000 },
+	"claude-3-5-haiku-latest": { input: 0.8, output: 4.0, contextWindow: 200_000 },
+};
+
+export function getModelSpecs(model: string): { inputPer1M: number; outputPer1M: number; contextWindow: number } {
+	const clean = model.trim().toLowerCase();
+	for (const [k, v] of Object.entries(MODEL_PRICING_PER_1M)) {
+		if (clean.includes(k)) return { inputPer1M: v.input, outputPer1M: v.output, contextWindow: v.contextWindow };
+	}
+	return { inputPer1M: 0.5, outputPer1M: 2.0, contextWindow: 128_000 };
+}
+
+export function estimateChatCost(model: string, inputTokens: number, outputTokens: number): number {
+	const spec = getModelSpecs(model);
+	return (inputTokens / 1_000_000) * spec.inputPer1M + (outputTokens / 1_000_000) * spec.outputPer1M;
 }
 
 export interface ProviderTestResult {
@@ -41,6 +66,8 @@ Optionally end with ONE JSON block wrapped in <lh_question>{"type":"explain","qu
 
 function stripPendingTags(raw: string): string {
 	return raw
+		.replace(/<thinking>[\s\S]*?<\/thinking>/gi, "")
+		.replace(/<thinking>[\s\S]*$/i, "")
 		.replace(/<lh_question>[\s\S]*$/i, "")
 		.replace(/<lh_nodes>[\s\S]*$/i, "")
 		.trim();
@@ -48,8 +75,15 @@ function stripPendingTags(raw: string): string {
 
 function parseStructuredOutput(raw: string): AiTurnOutput {
 	let working = raw;
+	let thinking: string | undefined;
 	let question: StructuredQuestion | undefined;
 	const extractedNodes: ExtractedNodeCandidate[] = [];
+
+	const tMatch = /<thinking>\s*([\s\S]*?)\s*<\/thinking>/i.exec(working);
+	if (tMatch) {
+		thinking = tMatch[1].trim();
+		working = working.replace(tMatch[0], "").trim();
+	}
 
 	const qMatch = /<lh_question>\s*([\s\S]*?)\s*<\/lh_question>/i.exec(working);
 	if (qMatch) {
@@ -78,6 +112,7 @@ function parseStructuredOutput(raw: string): AiTurnOutput {
 
 	return {
 		text: working.trim() || question?.question || "No response text received.",
+		...(thinking ? { thinking } : {}),
 		question,
 		extractedNodes,
 	};

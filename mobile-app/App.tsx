@@ -29,6 +29,7 @@ import {
 } from "lucide-react-native";
 import { ThemeProvider, useTheme } from "./src/theme/themes";
 import { FONT, TYPE } from "./src/theme/typography";
+import { haptic } from "./src/lib/haptics";
 import { DialogProvider, useDialog } from "./src/components/DialogProvider";
 import { LhMark } from "./src/components/LhMark";
 import { ChatScreen } from "./src/screens/ChatScreen";
@@ -75,9 +76,36 @@ function MobileAppShell() {
 	const [authModalVisible, setAuthModalVisible] = useState(false);
 
 	const [route, setRoute] = useState<Route>("learn");
-	const [lastTab, setLastTab] = useState<Tab>("learn");
+	const [routeStack, setRouteStack] = useState<Route[]>([]);
 	const [drawerOpen, setDrawerOpen] = useState(false);
 	const [graphSheetOpen, setGraphSheetOpen] = useState(false);
+	const settingsBackRef = useRef<(() => boolean) | null>(null);
+
+	const pushRoute = useCallback((next: Route) => {
+		haptic.select();
+		setRoute((prev) => {
+			if (prev === next) return prev;
+			setRouteStack((s) => [...s.slice(-15), prev]);
+			return next;
+		});
+	}, []);
+
+	const popRoute = useCallback((): boolean => {
+		if (route === "settings" && settingsBackRef.current?.()) {
+			return true;
+		}
+		if (routeStack.length > 0) {
+			const prev = routeStack[routeStack.length - 1]!;
+			setRouteStack((s) => s.slice(0, -1));
+			setRoute(prev);
+			return true;
+		}
+		if (route !== "learn") {
+			setRoute("learn");
+			return true;
+		}
+		return false;
+	}, [route, routeStack]);
 
 	const [chats, setChats] = useState<SyncChat[]>([]);
 	const [dueCardsCount, setDueCardsCount] = useState(0);
@@ -190,11 +218,11 @@ function MobileAppShell() {
 		setOfflineMode(false);
 		didAutoSyncRef.current = false;
 		setRoute("learn");
-		setLastTab("learn");
+		setRouteStack([]);
 		setActiveChatId(null);
 	};
 
-	// Real Android hardware / gesture Back handling (never exit from sub-views!)
+	// Real Android hardware / gesture Back handling (pops Settings sub-screens, then previous route!)
 	useEffect(() => {
 		const sub = BackHandler.addEventListener("hardwareBackPress", () => {
 			if (graphSheetOpen) {
@@ -205,33 +233,26 @@ function MobileAppShell() {
 				setDrawerOpen(false);
 				return true;
 			}
-			if (route === "chat" || route === "settings") {
-				setRoute(lastTab);
-				return true;
-			}
-			if (route !== "learn") {
-				setRoute("learn");
-				setLastTab("learn");
-				return true;
-			}
-			return false;
+			return popRoute();
 		});
 		return () => sub.remove();
-	}, [graphSheetOpen, drawerOpen, route, lastTab]);
+	}, [graphSheetOpen, drawerOpen, popRoute]);
 
 	const goTab = (tab: Tab) => {
-		setLastTab(tab);
+		haptic.select();
+		setRouteStack((s) => (route === tab ? s : [...s.slice(-15), route]));
 		setRoute(tab);
 		setDrawerOpen(false);
 	};
 
 	const openNewSession = async (kind: "teach" | "practice", initialText?: string) => {
+		haptic.tap();
 		const clean = initialText?.trim();
 		setDrawerOpen(false);
 		setDraftKind(kind);
 		if (!clean) {
 			setActiveChatId(null);
-			setRoute("chat");
+			pushRoute("chat");
 			return;
 		}
 		const created = await createChat(clean.slice(0, 42), kind);
@@ -239,7 +260,7 @@ function MobileAppShell() {
 		await refreshAll();
 		setHomePrompt("");
 		setActiveChatId(created.id);
-		setRoute("chat");
+		pushRoute("chat");
 	};
 
 	const openSessionMenu = (chat: SyncChat) => {
@@ -337,7 +358,7 @@ function MobileAppShell() {
 			{route !== "chat" && (
 				<View style={[styles.topBar, { borderBottomColor: theme.hairline, backgroundColor: theme.background }]}>
 					{route === "settings" ? (
-						<Pressable onPress={() => setRoute(lastTab)} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Back">
+						<Pressable onPress={() => void popRoute()} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Back">
 							<X color={theme.text} size={20} />
 						</Pressable>
 					) : (
@@ -349,7 +370,7 @@ function MobileAppShell() {
 						{headerTitle}
 					</Text>
 					{route === "settings" ? null : (
-						<Pressable onPress={() => setRoute("settings")} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Settings">
+						<Pressable onPress={() => pushRoute("settings")} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Settings">
 							<Settings color={theme.textMuted} size={19} />
 						</Pressable>
 					)}
@@ -364,13 +385,14 @@ function MobileAppShell() {
 						draftKind={draftKind}
 						onCreated={(newId) => setActiveChatId(newId)}
 						onTitleChange={() => void refreshAll()}
-						onOpenSettings={() => setRoute("settings")}
+						onOpenSettings={() => pushRoute("settings")}
 						onOpenDrawer={() => setDrawerOpen(true)}
 						onOpenGraph={() => setGraphSheetOpen(true)}
 						onNewChat={() => void openNewSession("teach")}
 						onDeleted={() => {
 							setActiveChatId(null);
 							setRoute("learn");
+							setRouteStack([]);
 						}}
 					/>
 				) : route === "graph" ? (
@@ -382,6 +404,7 @@ function MobileAppShell() {
 				) : route === "settings" ? (
 					<SettingsScreen
 						session={session}
+						backHandlerRef={settingsBackRef}
 						onSynced={() => void refreshAll()}
 						onSignOut={() => void handleSignOut()}
 						onRequestAuth={() => setAuthModalVisible(true)}

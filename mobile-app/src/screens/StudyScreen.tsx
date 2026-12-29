@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { AppState, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import * as Notifications from "expo-notifications";
 import { Bell, Flame, Pause, Play, RotateCcw } from "lucide-react-native";
 import { getMeta, getStudyActivityDates, logStudyEvent, setMeta } from "../db/store";
+import { haptic } from "../lib/haptics";
 import { useTheme } from "../theme/themes";
 import { TYPE } from "../theme/typography";
 import { useDialog } from "../components/DialogProvider";
@@ -25,6 +26,7 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 	const [dates, setDates] = useState<string[]>([]);
 	const [restDays, setRestDays] = useState<string[]>([]);
 	const [preset, setPreset] = useState<TimerPreset>("focus25");
+	const [customMinutes, setCustomMinutes] = useState(25);
 	const [remainingSec, setRemainingSec] = useState(PRESET_SECONDS.focus25);
 	const [endAtMs, setEndAtMs] = useState<number | null>(null);
 	const [remHour, setRemHour] = useState(19);
@@ -130,10 +132,20 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 	};
 
 	const selectPreset = async (next: TimerPreset) => {
+		haptic.select();
 		await cancelNotif();
 		setEndAtMs(null);
 		setPreset(next);
+		setCustomMinutes(Math.round(PRESET_SECONDS[next] / 60));
 		setRemainingSec(PRESET_SECONDS[next]);
+	};
+
+	const adjustMinutes = async (delta: number) => {
+		if (running) return;
+		haptic.tap();
+		const nextMin = Math.min(180, Math.max(1, customMinutes + delta));
+		setCustomMinutes(nextMin);
+		setRemainingSec(nextMin * 60);
 	};
 
 	const stats = useMemo(() => {
@@ -262,6 +274,34 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 					</View>
 				</View>
 				<Text style={[TYPE.monoTimer, { color: theme.text, textAlign: "center", marginVertical: 4 }]}>{clock}</Text>
+				{!running && (
+					<View style={styles.minAdjustRow}>
+						<Pressable onPress={() => void adjustMinutes(-5)} style={[styles.minBtn, { borderColor: theme.hairline }]}>
+							<Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: "600" }}>−5m</Text>
+						</Pressable>
+						<Pressable onPress={() => void adjustMinutes(-1)} style={[styles.minBtn, { borderColor: theme.hairline }]}>
+							<Text style={{ color: theme.text, fontSize: 12, fontWeight: "600" }}>−1m</Text>
+						</Pressable>
+						<TextInput
+							value={String(customMinutes)}
+							onChangeText={(v) => {
+								const n = parseInt(v.replace(/[^0-9]/g, ""), 10);
+								if (Number.isFinite(n) && n >= 1 && n <= 180) {
+									setCustomMinutes(n);
+									setRemainingSec(n * 60);
+								}
+							}}
+							keyboardType="number-pad"
+							style={[styles.minInput, { color: theme.text, borderColor: theme.border, backgroundColor: theme.surface }]}
+						/>
+						<Pressable onPress={() => void adjustMinutes(1)} style={[styles.minBtn, { borderColor: theme.hairline }]}>
+							<Text style={{ color: theme.text, fontSize: 12, fontWeight: "600" }}>+1m</Text>
+						</Pressable>
+						<Pressable onPress={() => void adjustMinutes(5)} style={[styles.minBtn, { borderColor: theme.hairline }]}>
+							<Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: "600" }}>+5m</Text>
+						</Pressable>
+					</View>
+				)}
 				<View style={styles.timerRow}>
 					<Pressable style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void toggleTimer()}>
 						{running ? <Pause color={theme.primaryFg} size={15} /> : <Play color={theme.primaryFg} size={15} />}
@@ -335,19 +375,31 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 
 				<View style={styles.timeRow}>
 					<Pressable
-						onPress={() => setRemHour((h) => (h + 23) % 24)}
+						onPress={() => { haptic.tap(); setRemHour((h) => (h + 23) % 24); }}
 						style={[styles.stepBtn, { borderColor: theme.border, backgroundColor: theme.background }]}
 					>
-						<Text style={{ color: theme.text, fontSize: 16, fontWeight: "600" }}>−</Text>
+						<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>−1h</Text>
+					</Pressable>
+					<Pressable
+						onPress={() => { haptic.tap(); setRemMinute((m) => (m + 59) % 60); }}
+						style={[styles.stepBtn, { borderColor: theme.border, backgroundColor: theme.background }]}
+					>
+						<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>−1m</Text>
 					</Pressable>
 					<Text style={[styles.timeDisplay, { color: theme.text }]}>
 						{formatReminderTime(remHour, remMinute)}
 					</Text>
 					<Pressable
-						onPress={() => setRemHour((h) => (h + 1) % 24)}
+						onPress={() => { haptic.tap(); setRemMinute((m) => (m + 1) % 60); }}
 						style={[styles.stepBtn, { borderColor: theme.border, backgroundColor: theme.background }]}
 					>
-						<Text style={{ color: theme.text, fontSize: 16, fontWeight: "600" }}>+</Text>
+						<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>+1m</Text>
+					</Pressable>
+					<Pressable
+						onPress={() => { haptic.tap(); setRemHour((h) => (h + 1) % 24); }}
+						style={[styles.stepBtn, { borderColor: theme.border, backgroundColor: theme.background }]}
+					>
+						<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>+1h</Text>
 					</Pressable>
 				</View>
 
@@ -432,7 +484,10 @@ const styles = StyleSheet.create({
 	timerRow: { flexDirection: "row", gap: 8 },
 	primaryBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingVertical: 11, borderRadius: 8 },
 	resetBtn: { width: 44, borderRadius: 8, borderWidth: 1, alignItems: "center", justifyContent: "center" },
-	timeRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
-	stepBtn: { width: 40, height: 40, borderRadius: 8, borderWidth: 1, alignItems: "center", justifyContent: "center" },
-	timeDisplay: { fontSize: 22, fontWeight: "700", fontVariant: ["tabular-nums"] },
+	minAdjustRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 },
+	minBtn: { borderWidth: 1, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 6 },
+	minInput: { width: 48, borderWidth: 1, borderRadius: 7, textAlign: "center", paddingVertical: 5, fontSize: 13, fontWeight: "600" },
+	timeRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 },
+	stepBtn: { paddingHorizontal: 9, height: 36, borderRadius: 8, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+	timeDisplay: { fontSize: 18, fontWeight: "700", fontVariant: ["tabular-nums"] },
 });

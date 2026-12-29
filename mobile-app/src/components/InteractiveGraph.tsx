@@ -76,22 +76,76 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 		}),
 	).current;
 
+	// Chain-depth layered layout: premises sit above conclusions, unconnected nodes in a quiet footer row.
 	const coords = useMemo(() => {
 		const map = new Map<string, { x: number; y: number }>();
-		const cx = 180;
-		const cy = 200;
-		const golden = Math.PI * (3 - Math.sqrt(5));
-		nodes.forEach((n, idx) => {
-			if (idx === 0) {
-				map.set(n.id, { x: cx, y: cy });
-				return;
+		if (nodes.length === 0) return map;
+
+		const nodeIds = new Set(nodes.map((n) => n.id));
+		const depth = new Map<string, number>();
+		const connected = new Set<string>();
+
+		for (const ch of chains) {
+			if (!nodeIds.has(ch.conclusion)) continue;
+			connected.add(ch.conclusion);
+			for (const p of ch.premises) {
+				if (nodeIds.has(p)) connected.add(p);
 			}
-			const radius = 42 * Math.sqrt(idx);
-			const angle = idx * golden;
-			map.set(n.id, { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius });
+		}
+
+		// Relax depths along premise -> conclusion edges
+		for (const id of connected) depth.set(id, 0);
+		for (let iter = 0; iter < 6; iter++) {
+			let changed = false;
+			for (const ch of chains) {
+				if (!nodeIds.has(ch.conclusion)) continue;
+				const maxP = Math.max(
+					0,
+					...ch.premises.filter((p) => nodeIds.has(p)).map((p) => depth.get(p) ?? 0),
+				);
+				const cur = depth.get(ch.conclusion) ?? 0;
+				if (maxP + 1 > cur) {
+					depth.set(ch.conclusion, maxP + 1);
+					changed = true;
+				}
+			}
+			if (!changed) break;
+		}
+
+		const byLayer = new Map<number, SyncGraphNode[]>();
+		const isolated: SyncGraphNode[] = [];
+		for (const n of nodes) {
+			if (!connected.has(n.id)) {
+				isolated.push(n);
+				continue;
+			}
+			const d = depth.get(n.id) ?? 0;
+			const list = byLayer.get(d) ?? [];
+			list.push(n);
+			byLayer.set(d, list);
+		}
+
+		const layers = [...byLayer.entries()].sort((a, b) => a[0] - b[0]);
+		const allRows: SyncGraphNode[][] = layers.map(([, list]) => list);
+		if (isolated.length > 0) {
+			const perRow = 4;
+			for (let i = 0; i < isolated.length; i += perRow) {
+				allRows.push(isolated.slice(i, i + perRow));
+			}
+		}
+
+		const totalH = Math.max(240, (allRows.length - 1) * 72 + 80);
+		const startY = 200 - totalH / 2 + 40;
+		allRows.forEach((row, ri) => {
+			const y = startY + ri * 72;
+			const spacing = Math.min(82, 290 / Math.max(1, row.length));
+			const startX = 180 - ((row.length - 1) * spacing) / 2;
+			row.forEach((n, ni) => {
+				map.set(n.id, { x: startX + ni * spacing, y });
+			});
 		});
 		return map;
-	}, [nodes]);
+	}, [nodes, chains]);
 
 	const vbW = 360 / view.zoom;
 	const vbH = 400 / view.zoom;
