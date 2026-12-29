@@ -1,22 +1,34 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/lh_banner_dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/lh_banner_light.png">
-    <img src="docs/assets/lh_banner_light.png" alt="LearnHarness" width="640">
-  </picture>
+  <img src="app/icon.svg" alt="Prove" width="112">
 </p>
 
-<p align="center"><strong>An agent harness for learning.</strong></p>
+<h1 align="center">Prove</h1>
+
+<p align="center"><strong>An adaptive tutor harness, knowledge graph, and spaced-repetition companion — desktop & Android.</strong></p>
+
+> **Upstream Attribution:** **Prove** is derived from and built upon [amosblomqvist/learnharness](https://github.com/amosblomqvist/learnharness) (licensed under **AGPL-3.0**). It keeps LearnHarness's core teaching/practice/knowledge-graph engine and adds an offline-first Android companion app, cloud auth/sync, KaTeX math rendering, study tools, and custom branding.
 
 <p align="center">
-  <a href="https://learnharness.ai">Download</a> ·
+  <a href="https://github.com/SaifanX/prove/releases">Releases (.exe &amp; .apk)</a> ·
+  <a href="#whats-added-in-prove">What's Added</a> ·
   <a href="#how-it-works">How it works</a> ·
-  <a href="docs/README.md">Documentation</a> ·
-  <a href="https://github.com/amosblomqvist/learnharness/issues">Issues</a> ·
-  <a href="https://discord.gg/5tCHHQEB2e">Discord</a>
+  <a href="docs/README.md">Documentation</a>
 </p>
 
-LearnHarness uses AI agents to plan and teach lessons from your current understanding to your goal. It builds a detailed picture of what you understand and how you reason. That picture is updated as you learn.
+## What's added in Prove
+
+Built directly on top of [LearnHarness](https://github.com/amosblomqvist/learnharness), **Prove** adds:
+
+- **Android Companion App (`mobile-app/`, Expo / React Native):** Native mobile workspace with offline SQLite storage, responsive swipeable session drawer, Haptic feedback, bottom navigation, Interactive Knowledge Graph (60fps pan/pinch), Flashcards with FSRS scheduling, and Plan DAG viewer.
+- **Convex Auth & Cloud Sync (`convex/`):** Username/password account authentication and bidirectional cloud sync of chats, thinking traces, knowledge graph nodes/chains, flashcards, usage stats, and study events across desktop and mobile.
+- **Offline KaTeX & Markdown Rendering:** Clean block/inline LaTeX math rendering (`$$...$$`, `\(...\)`, `\[...\]`) on both desktop and Android.
+- **Study & Habit System:** Configurable Pomodoro / 5-minute sprint timer with scroll wheel picker, daily streak tracking with rest days, 12-week activity heatmap, and local study reminders.
+- **Expanded Mobile Capabilities:** Model & thinking-level selector, usage/context-window/cost inspection, voice dictation, PDF & screenshot uploads, and web search integration.
+- **Prove Rebrand:** Renamed to **Prove** with the Calibrated Ring mark (`app/icon.svg`, desktop Windows icon, and Android app icon).
+
+---
+
+Prove (via LearnHarness's core engine) uses AI agents to plan and teach lessons from your current understanding to your goal. It builds a detailed picture of what you understand and how you reason. That picture is updated as you learn.
 
 Instead of just giving you an explanation, it uses your answers and thinking to decide what you need next. Teaching builds understanding one reasoning step at a time. Practice makes it usable. A persistent knowledge graph carries it across sessions.
 
@@ -45,11 +57,12 @@ Future teaching sessions can read the graph instead of starting from scratch. Pr
 
 ## Download and get started
 
-**[Download from learnharness.ai](https://learnharness.ai)** · [GitHub Releases](https://github.com/amosblomqvist/learnharness/releases)
+- **[GitHub Releases (Windows `.exe` & Android `.apk`)](https://github.com/SaifanX/prove/releases)** — download the desktop installer and Android APK directly from the Releases tab.
+- **Upstream LearnHarness:** [github.com/amosblomqvist/learnharness](https://github.com/amosblomqvist/learnharness) ([learnharness.ai](https://learnharness.ai))
 
-- **macOS (Apple Silicon):** signed and notarized DMG. Drag the app to Applications.
-- **Windows (x64):** run the installer. It is currently unsigned; Windows may show an “unknown publisher” or SmartScreen warning.
-- **Linux (x64):** make the AppImage executable and open it, or install the Debian/Ubuntu `.deb`.
+- **Windows (x64):** run `Prove-<version>-x64-setup.exe`. It is currently unsigned; Windows may show an "unknown publisher" or SmartScreen warning.
+- **Android:** install the `.apk` from Releases (or run `cd mobile-app && npx expo start`).
+- **macOS / Linux:** build from source using the upstream Electron scripts.
 
 Choose your models, then start a session with what you want to understand. You can use provider API keys, supported subscription connections in the desktop app, an installed [Claude Code CLI](docs/claude-code.md), or a [custom OpenAI-compatible endpoint](docs/custom-providers.md), including a local model server. Dictation supports cloud services, a custom transcription server, and on-device Parakeet with an explicitly downloaded speech model.
 
