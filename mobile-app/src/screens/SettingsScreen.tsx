@@ -238,24 +238,22 @@ export function SettingsScreen({
 		return (
 			<ScrollView
 				style={[styles.root, { backgroundColor: theme.background }]}
-				contentContainerStyle={{ padding: 14, gap: 8, paddingBottom: 32 }}
+				contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 6, paddingBottom: 32 }}
 			>
 				{items.map(({ id, label, sub, Icon }) => (
 					<Pressable
 						key={id}
 						onPress={() => setSection(id)}
-						style={[styles.menuRow, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
+						style={[styles.menuRow, { borderBottomColor: theme.hairline }]}
 					>
-						<View style={[styles.menuIconWrap, { backgroundColor: theme.background, borderColor: theme.hairline }]}>
-							<Icon color={theme.text} size={17} />
-						</View>
+						<Icon color={theme.textMuted} size={18} />
 						<View style={{ flex: 1 }}>
 							<Text style={[styles.menuLabel, { color: theme.text }]}>{label}</Text>
 							<Text style={[styles.menuSub, { color: theme.textMuted }]} numberOfLines={1}>
 								{sub}
 							</Text>
 						</View>
-						<ChevronRight color={theme.textMuted} size={17} />
+						<ChevronRight color={theme.textMuted} size={16} />
 					</Pressable>
 				))}
 				<Text style={[styles.footnote, { color: theme.textMuted }]}>
@@ -799,8 +797,7 @@ export function SettingsScreen({
 
 const styles = StyleSheet.create({
 	root: { flex: 1 },
-	menuRow: { flexDirection: "row", alignItems: "center", gap: 12, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 12 },
-	menuIconWrap: { width: 34, height: 34, borderRadius: 8, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+	menuRow: { flexDirection: "row", alignItems: "center", gap: 14, borderBottomWidth: 1, paddingVertical: 15 },
 	menuLabel: { fontSize: 15, fontWeight: "600" },
 	menuSub: { fontSize: 11, marginTop: 2 },
 	footnote: { fontSize: 11, lineHeight: 16, textAlign: "center", paddingHorizontal: 16, marginTop: 12 },

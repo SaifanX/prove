@@ -3,6 +3,7 @@ import { FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from "r
 import { Plus, Search, Trash2, X } from "lucide-react-native";
 import { deleteGraphNode, listGraphChains, listGraphNodes, upsertGraphNode } from "../db/store";
 import { useTheme } from "../theme/themes";
+import { TYPE } from "../theme/typography";
 import { useDialog } from "../components/DialogProvider";
 import { InteractiveGraph } from "../components/InteractiveGraph";
 import type { SyncGraphChain, SyncGraphNode } from "../types";
@@ -111,12 +112,12 @@ export function GraphScreen({ onGraphChange }: { onGraphChange?: () => void }) {
 			<FlatList
 				data={filtered}
 				keyExtractor={(n) => n.id}
-				contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 20, gap: 8 }}
+				contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 24 }}
 				renderItem={({ item }) => (
 					<Pressable
 						onPress={() => setSelected(item)}
 						onLongPress={() => openNodeMenu(item)}
-						style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
+						style={[styles.card, { borderBottomColor: theme.hairline }]}
 					>
 						<Text style={[styles.cardTitle, { color: theme.text }]}>{item.name}</Text>
 						<Text style={[styles.cardBody, { color: theme.textMuted }]} numberOfLines={2}>
@@ -139,6 +140,25 @@ export function GraphScreen({ onGraphChange }: { onGraphChange?: () => void }) {
 							<Pressable onPress={() => setSelected(null)}><X color={theme.textMuted} size={18} /></Pressable>
 						</View>
 						<Text style={[styles.modalBody, { color: theme.textMuted }]}>{selected?.statement}</Text>
+						{selected && (() => {
+							const nodeMap = new Map(nodes.map((n) => [n.id, n.name]));
+							const linked = chains.filter(
+								(ch) => ch.conclusion === selected.id || ch.premises.includes(selected.id),
+							);
+							if (linked.length === 0) return null;
+							return (
+								<View style={{ borderTopWidth: 1, borderTopColor: theme.hairline, paddingTop: 10, gap: 6 }}>
+									<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>
+										{`LINKED CHAINS (${linked.length})`}
+									</Text>
+									{linked.slice(0, 5).map((ch) => (
+										<Text key={ch.id} style={[TYPE.monoMeta, { color: theme.text, lineHeight: 16 }]}>
+											{`${ch.premises.map((p) => nodeMap.get(p) ?? p).join(" + ")} → ${nodeMap.get(ch.conclusion) ?? ch.conclusion}`}
+										</Text>
+									))}
+								</View>
+							);
+						})()}
 						<Pressable style={styles.deleteBtn} onPress={() => selected && void removeNode(selected)}>
 							<Trash2 color={theme.error} size={15} />
 							<Text style={{ color: theme.error, fontSize: 13, fontWeight: "600" }}>Delete node</Text>
@@ -187,7 +207,7 @@ const styles = StyleSheet.create({
 	addBtn: { width: 38, height: 38, borderRadius: 8, alignItems: "center", justifyContent: "center" },
 	canvasBox: { marginHorizontal: 14, marginBottom: 12, borderRadius: 12, borderWidth: 1, overflow: "hidden" },
 	canvasMeta: { position: "absolute", top: 10, left: 12, fontSize: 10, fontWeight: "600", letterSpacing: 1.0, zIndex: 2 },
-	card: { borderWidth: 1, borderRadius: 10, padding: 12 },
+	card: { borderBottomWidth: 1, paddingVertical: 13 },
 	cardTitle: { fontSize: 14, fontWeight: "600" },
 	cardBody: { fontSize: 12, marginTop: 3, lineHeight: 18 },
 	empty: { textAlign: "center", marginTop: 28, fontSize: 13 },

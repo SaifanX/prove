@@ -4,6 +4,7 @@ import * as Notifications from "expo-notifications";
 import { Bell, Flame, Pause, Play, RotateCcw } from "lucide-react-native";
 import { getMeta, getStudyActivityDates, logStudyEvent, setMeta } from "../db/store";
 import { useTheme } from "../theme/themes";
+import { TYPE } from "../theme/typography";
 import { useDialog } from "../components/DialogProvider";
 
 type TimerPreset = "sprint5" | "focus25" | "break5";
@@ -234,36 +235,64 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 	const clock = `${String(Math.floor(remainingSec / 60)).padStart(2, "0")}:${String(remainingSec % 60).padStart(2, "0")}`;
 
 	return (
-		<ScrollView style={[styles.root, { backgroundColor: theme.background }]} contentContainerStyle={{ padding: 14, gap: 12 }}>
-			<View style={styles.statGrid}>
-				{[
-					["CURRENT", stats.streak],
-					["LONGEST", stats.longest],
-					["ACTIVE DAYS", stats.activeDays],
-				].map(([label, val]) => (
-					<View key={String(label)} style={[styles.statBox, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
-						<Text style={[styles.statNum, { color: theme.text }]}>{val}</Text>
-						<Text style={[styles.statLabel, { color: theme.textMuted }]}>{label}</Text>
+		<ScrollView style={[styles.root, { backgroundColor: theme.background }]} contentContainerStyle={{ paddingHorizontal: 20, paddingVertical: 20, gap: 28 }}>
+			{/* Bare poster-scale timer section (no card box) */}
+			<View style={{ gap: 14, paddingBottom: 24, borderBottomWidth: 1, borderBottomColor: theme.hairline }}>
+				<View style={styles.rowBetween}>
+					<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>FOCUS TIMER</Text>
+					<View style={{ flexDirection: "row", gap: 4 }}>
+						{([
+							["sprint5", "5m"],
+							["focus25", "25m"],
+							["break5", "Break"],
+						] as const).map(([m, label]) => (
+							<Pressable
+								key={m}
+								onPress={() => void selectPreset(m)}
+								style={[
+									styles.modeChip,
+									preset === m && { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+								]}
+							>
+								<Text style={[styles.modeText, { color: preset === m ? theme.text : theme.textMuted }]}>
+									{label}
+								</Text>
+							</Pressable>
+						))}
 					</View>
-				))}
+				</View>
+				<Text style={[TYPE.monoTimer, { color: theme.text, textAlign: "center", marginVertical: 4 }]}>{clock}</Text>
+				<View style={styles.timerRow}>
+					<Pressable style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void toggleTimer()}>
+						{running ? <Pause color={theme.primaryFg} size={15} /> : <Play color={theme.primaryFg} size={15} />}
+						<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
+							{running ? "Pause" : "Start"}
+						</Text>
+					</Pressable>
+					<Pressable style={[styles.resetBtn, { borderColor: theme.border }]} onPress={() => void selectPreset(preset)}>
+						<RotateCcw color={theme.text} size={15} />
+					</Pressable>
+				</View>
 			</View>
 
-			<View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+			{/* Bare streak & 12-week heatmap directly on background */}
+			<View style={{ gap: 12, paddingBottom: 24, borderBottomWidth: 1, borderBottomColor: theme.hairline }}>
 				<View style={styles.rowBetween}>
 					<View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
 						<Flame color={stats.streak > 0 ? theme.warning : theme.textMuted} size={15} />
-						<Text style={[styles.label, { color: theme.textMuted }]}>LAST 12 WEEKS</Text>
+						<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>
+							{`${stats.streak}D STREAK · BEST ${stats.longest} · ${stats.activeDays} ACTIVE`}
+						</Text>
 					</View>
 					<Pressable
 						style={[styles.restBtn, { borderColor: theme.border, backgroundColor: stats.restToday ? theme.surfaceAlt : "transparent" }]}
 						onPress={() => void toggleRestToday()}
 					>
 						<Text style={[styles.restText, { color: theme.text }]}>
-							{stats.restToday ? "Undo rest day" : "Rest day today"}
+							{stats.restToday ? "Undo rest" : "Rest day"}
 						</Text>
 					</Pressable>
 				</View>
-				{/* True 12 vertical columns × 7 days */}
 				<ScrollView horizontal showsHorizontalScrollIndicator={false}>
 					<View style={styles.weeksRow}>
 						{stats.weeks.map((week, wi) => (
@@ -292,45 +321,8 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 				</ScrollView>
 			</View>
 
-			<View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
-				<View style={styles.rowBetween}>
-					<Text style={[styles.label, { color: theme.textMuted }]}>STUDY TIMER</Text>
-					<View style={{ flexDirection: "row", gap: 4 }}>
-						{([
-							["sprint5", "5m"],
-							["focus25", "25m"],
-							["break5", "Break"],
-						] as const).map(([m, label]) => (
-							<Pressable
-								key={m}
-								onPress={() => void selectPreset(m)}
-								style={[
-									styles.modeChip,
-									preset === m && { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
-								]}
-							>
-								<Text style={[styles.modeText, { color: preset === m ? theme.text : theme.textMuted }]}>
-									{label}
-								</Text>
-							</Pressable>
-						))}
-					</View>
-				</View>
-				<Text style={[styles.clock, { color: theme.text }]}>{clock}</Text>
-				<View style={styles.timerRow}>
-					<Pressable style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void toggleTimer()}>
-						{running ? <Pause color={theme.primaryFg} size={15} /> : <Play color={theme.primaryFg} size={15} />}
-						<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
-							{running ? "Pause" : "Start"}
-						</Text>
-					</Pressable>
-					<Pressable style={[styles.resetBtn, { borderColor: theme.border }]} onPress={() => void selectPreset(preset)}>
-						<RotateCcw color={theme.text} size={15} />
-					</Pressable>
-				</View>
-			</View>
-
-			<View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+			{/* Clean hairline reminder section */}
+			<View style={{ gap: 14 }}>
 				<View style={styles.rowBetween}>
 					<View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
 						<Bell color={remEnabled ? theme.success : theme.textMuted} size={15} />

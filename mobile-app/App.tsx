@@ -28,6 +28,7 @@ import {
 	X,
 } from "lucide-react-native";
 import { ThemeProvider, useTheme } from "./src/theme/themes";
+import { FONT, TYPE } from "./src/theme/typography";
 import { DialogProvider, useDialog } from "./src/components/DialogProvider";
 import { LhMark } from "./src/components/LhMark";
 import { ChatScreen } from "./src/screens/ChatScreen";
@@ -292,7 +293,8 @@ function MobileAppShell() {
 		[chats, query],
 	);
 	const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
-	const recentChats = chats.slice(0, 5);
+	const recentChats = chats.slice(0, 6);
+	const lastChat = chats[0] ?? null;
 
 	const headerTitle =
 		route === "chat"
@@ -384,115 +386,139 @@ function MobileAppShell() {
 						onRequestAuth={() => setAuthModalVisible(true)}
 					/>
 				) : (
-					/* Mobile-First Learn Launchpad */
-					<ScrollView style={{ flex: 1 }} contentContainerStyle={styles.launchpad} keyboardShouldPersistTaps="handled">
-						<View style={styles.statsRow}>
-							<Pressable
-								onPress={() => goTab("study")}
-								style={[styles.miniStat, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
-							>
-								<Flame color={streak > 0 ? theme.warning : theme.textMuted} size={16} />
-								<Text style={[styles.miniStatNum, { color: theme.text }]}>{streak}</Text>
-								<Text style={[styles.miniStatLabel, { color: theme.textMuted }]}>STREAK</Text>
-							</Pressable>
-							<Pressable
-								onPress={() => goTab("cards")}
-								style={[styles.miniStat, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
-							>
-								<Layers color={dueCardsCount > 0 ? theme.success : theme.textMuted} size={16} />
-								<Text style={[styles.miniStatNum, { color: theme.text }]}>{dueCardsCount}</Text>
-								<Text style={[styles.miniStatLabel, { color: theme.textMuted }]}>DUE</Text>
-							</Pressable>
-							<Pressable
-								onPress={() => goTab("graph")}
-								style={[styles.miniStat, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
-							>
-								<Waypoints color={theme.textMuted} size={16} />
-								<Text style={[styles.miniStatNum, { color: theme.text }]}>{nodeCount}</Text>
-								<Text style={[styles.miniStatLabel, { color: theme.textMuted }]}>NODES</Text>
-							</Pressable>
-						</View>
-
-						{/* 1-tap Prompt Input */}
-						<View style={[styles.promptCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-							<TextInput
-								value={homePrompt}
-								onChangeText={setHomePrompt}
-								placeholder="What do you want to understand?"
-								placeholderTextColor={theme.textMuted}
-								onSubmitEditing={() => {
-									if (homePrompt.trim()) void openNewSession("teach", homePrompt);
-								}}
-								style={[styles.promptInput, { color: theme.text }]}
-							/>
-							<Pressable
-								onPress={() => void openNewSession("teach", homePrompt)}
-								style={[styles.promptSend, { backgroundColor: homePrompt.trim() ? theme.primaryBg : theme.hairline }]}
-							>
-								<ArrowUp color={homePrompt.trim() ? theme.primaryFg : theme.textMuted} size={16} />
-							</Pressable>
-						</View>
-
-						{/* Quick Start Actions */}
-						<View style={styles.quickRow}>
-							<Pressable
-								onPress={() => void openNewSession("teach")}
-								style={[styles.quickBtn, { backgroundColor: theme.primaryBg }]}
-							>
-								<Plus color={theme.primaryFg} size={16} />
-								<Text style={[styles.quickText, { color: theme.primaryFg }]}>Teaching</Text>
-							</Pressable>
-							<Pressable
-								onPress={() => void openNewSession("practice")}
-								style={[styles.quickBtn, { backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border }]}
-							>
-								<Dumbbell color={theme.text} size={16} />
-								<Text style={[styles.quickText, { color: theme.text }]}>Practice</Text>
-							</Pressable>
-						</View>
-
-						{/* Recent Sessions */}
-						<View style={styles.sectionHeader}>
-							<Text style={[styles.sectionLabel, { color: theme.textMuted }]}>RECENT SESSIONS</Text>
-							{chats.length > 5 && (
-								<Pressable onPress={() => setDrawerOpen(true)}>
-									<Text style={[styles.seeAll, { color: theme.textMuted }]}>All ({chats.length})</Text>
-								</Pressable>
-							)}
-						</View>
-
-						{recentChats.length === 0 ? (
-							<Text style={[styles.emptyText, { color: theme.textMuted }]}>
-								No sessions yet — start a lesson above or sync with Desktop in Settings.
+					/* Editorial, single-action Learn screen (no 3-card dashboard shell) */
+					<View style={{ flex: 1 }}>
+						<ScrollView style={{ flex: 1 }} contentContainerStyle={styles.launchpad} keyboardShouldPersistTaps="handled">
+							{/* Quiet monospace status line instead of 3 equal stat boxes */}
+							<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>
+								{`${streak}D STREAK  ·  ${nodeCount} NODES  ·  ${dueCardsCount} DUE`}
 							</Text>
-						) : (
-							<View style={{ gap: 8 }}>
-								{recentChats.map((c) => (
-									<Pressable
-										key={c.id}
-										onPress={() => {
-											setActiveChatId(c.id);
-											setRoute("chat");
-										}}
-										onLongPress={() => openSessionMenu(c)}
-										style={[styles.recentRow, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
-									>
-										<View style={{ flex: 1 }}>
-											<Text style={[styles.recentTitle, { color: theme.text }]} numberOfLines={1}>
-												{c.title}
-											</Text>
-											<Text style={[styles.recentMeta, { color: theme.textMuted }]}>
-												{c.kind === "practice" ? "Practice" : "Teaching"} · {new Date(c.updatedAt).toLocaleDateString()}
-											</Text>
-										</View>
-										<Pressable onPress={() => openSessionMenu(c)} hitSlop={8}>
-											<MoreHorizontal color={theme.textMuted} size={16} />
+
+							{/* Single primary next action in poster-scale serif */}
+							<View style={styles.heroBlock}>
+								<Text style={[TYPE.hero, { color: theme.text }]}>
+									{dueCardsCount > 0
+										? `${dueCardsCount} card${dueCardsCount === 1 ? "" : "s"} due now.`
+										: lastChat
+											? lastChat.title
+											: "Start a lesson."}
+								</Text>
+								<View style={styles.heroActions}>
+									{dueCardsCount > 0 ? (
+										<Pressable
+											onPress={() => goTab("cards")}
+											style={[styles.primaryAction, { backgroundColor: theme.primaryBg }]}
+										>
+											<Layers color={theme.primaryFg} size={15} />
+											<Text style={[styles.primaryActionText, { color: theme.primaryFg }]}>Review due</Text>
 										</Pressable>
+									) : lastChat ? (
+										<Pressable
+											onPress={() => {
+												setActiveChatId(lastChat.id);
+												setRoute("chat");
+											}}
+											style={[styles.primaryAction, { backgroundColor: theme.primaryBg }]}
+										>
+											<MessageSquare color={theme.primaryFg} size={15} />
+											<Text style={[styles.primaryActionText, { color: theme.primaryFg }]}>Resume</Text>
+										</Pressable>
+									) : null}
+									<Pressable
+										onPress={() => void openNewSession("teach")}
+										style={[
+											styles.secondaryAction,
+											{
+												backgroundColor: dueCardsCount === 0 && !lastChat ? theme.primaryBg : "transparent",
+												borderColor: theme.border,
+											},
+										]}
+									>
+										<Plus color={dueCardsCount === 0 && !lastChat ? theme.primaryFg : theme.text} size={15} />
+										<Text
+											style={[
+												styles.primaryActionText,
+												{ color: dueCardsCount === 0 && !lastChat ? theme.primaryFg : theme.text },
+											]}
+										>
+											Teach
+										</Text>
 									</Pressable>
-								))}
+									<Pressable
+										onPress={() => void openNewSession("practice")}
+										style={[styles.secondaryAction, { borderColor: theme.border }]}
+									>
+										<Dumbbell color={theme.textMuted} size={14} />
+										<Text style={[styles.primaryActionText, { color: theme.textMuted }]}>Practice</Text>
+									</Pressable>
+								</View>
 							</View>
-						)}
-					</ScrollView>
+
+							{/* Hairline-separated sessions list (no card boxes) */}
+							<View style={[styles.sectionHeader, { borderBottomColor: theme.hairline }]}>
+								<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>RECENT</Text>
+								{chats.length > 6 && (
+									<Pressable onPress={() => setDrawerOpen(true)}>
+										<Text style={[TYPE.monoMeta, { color: theme.textMuted }]}>ALL ({chats.length})</Text>
+									</Pressable>
+								)}
+							</View>
+
+							{recentChats.length === 0 ? (
+								<Text style={[styles.emptyText, { color: theme.textMuted, textAlign: "left", marginTop: 12 }]}>
+									No sessions yet — ask something below or sign in to sync.
+								</Text>
+							) : (
+								<View>
+									{recentChats.map((c) => (
+										<Pressable
+											key={c.id}
+											onPress={() => {
+												setActiveChatId(c.id);
+												setRoute("chat");
+											}}
+											onLongPress={() => openSessionMenu(c)}
+											style={[styles.recentRow, { borderBottomColor: theme.hairline }]}
+										>
+											<View style={{ flex: 1 }}>
+												<Text style={[styles.recentTitle, { color: theme.text }]} numberOfLines={1}>
+													{c.title}
+												</Text>
+												<Text style={[TYPE.monoMeta, { color: theme.textMuted, marginTop: 2 }]}>
+													{c.kind === "practice" ? "PRACTICE" : "TEACH"} · {new Date(c.updatedAt).toLocaleDateString()}
+												</Text>
+											</View>
+											<Pressable onPress={() => openSessionMenu(c)} hitSlop={8}>
+												<MoreHorizontal color={theme.textMuted} size={16} />
+											</Pressable>
+										</Pressable>
+									))}
+								</View>
+							)}
+						</ScrollView>
+
+						{/* Bottom-docked thumb-zone prompt composer */}
+						<View style={[styles.homeComposerWrap, { borderTopColor: theme.hairline, backgroundColor: theme.background }]}>
+							<View style={[styles.promptCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+								<TextInput
+									value={homePrompt}
+									onChangeText={setHomePrompt}
+									placeholder="Ask anything to start a lesson…"
+									placeholderTextColor={theme.textMuted}
+									onSubmitEditing={() => {
+										if (homePrompt.trim()) void openNewSession("teach", homePrompt);
+									}}
+									style={[styles.promptInput, { color: theme.text }]}
+								/>
+								<Pressable
+									onPress={() => void openNewSession("teach", homePrompt)}
+									style={[styles.promptSend, { backgroundColor: homePrompt.trim() ? theme.primaryBg : theme.hairline }]}
+								>
+									<ArrowUp color={homePrompt.trim() ? theme.primaryFg : theme.textMuted} size={16} />
+								</Pressable>
+							</View>
+						</View>
+					</View>
 				)}
 			</View>
 
@@ -605,31 +631,27 @@ const styles = StyleSheet.create({
 	root: { flex: 1 },
 	topBar: { height: 52, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 10, borderBottomWidth: 1 },
 	iconBtn: { width: 34, height: 34, borderRadius: 8, alignItems: "center", justifyContent: "center" },
-	topTitle: { flex: 1, fontSize: 16, fontWeight: "600" },
+	topTitle: { flex: 1, fontFamily: FONT.display, fontSize: 18, fontWeight: "600" },
 	chip: { flexDirection: "row", alignItems: "center", gap: 5, borderWidth: 1, borderRadius: 99, paddingHorizontal: 9, paddingVertical: 4 },
-	chipText: { fontSize: 10, fontWeight: "600", letterSpacing: 0.8 },
+	chipText: { fontFamily: FONT.mono, fontSize: 10, fontWeight: "600", letterSpacing: 0.8 },
 	body: { flex: 1 },
-	launchpad: { padding: 16, gap: 14, paddingBottom: 28 },
-	statsRow: { flexDirection: "row", gap: 8 },
-	miniStat: { flex: 1, borderWidth: 1, borderRadius: 12, paddingVertical: 12, alignItems: "center", gap: 3 },
-	miniStatNum: { fontSize: 20, fontWeight: "700", fontVariant: ["tabular-nums"] },
-	miniStatLabel: { fontSize: 9, fontWeight: "600", letterSpacing: 1.0 },
-	promptCard: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 14, paddingLeft: 14, paddingRight: 8, paddingVertical: 8 },
+	launchpad: { paddingHorizontal: 20, paddingTop: 22, paddingBottom: 24 },
+	heroBlock: { marginTop: 14, marginBottom: 28, gap: 16 },
+	heroActions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+	primaryAction: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 8 },
+	secondaryAction: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 8, borderWidth: 1 },
+	primaryActionText: { fontSize: 13, fontWeight: "600" },
+	homeComposerWrap: { paddingHorizontal: 14, paddingVertical: 10, borderTopWidth: 1 },
+	promptCard: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 12, paddingLeft: 14, paddingRight: 8, paddingVertical: 6 },
 	promptInput: { flex: 1, fontSize: 15, paddingVertical: 4 },
-	promptSend: { width: 34, height: 34, borderRadius: 9, alignItems: "center", justifyContent: "center" },
-	quickRow: { flexDirection: "row", gap: 10 },
-	quickBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingVertical: 12, borderRadius: 10 },
-	quickText: { fontSize: 14, fontWeight: "600" },
-	sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 4 },
-	sectionLabel: { fontSize: 10, fontWeight: "600", letterSpacing: 1.1 },
-	seeAll: { fontSize: 12, fontWeight: "500" },
-	recentRow: { flexDirection: "row", alignItems: "center", gap: 10, borderWidth: 1, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 12 },
-	recentTitle: { fontSize: 14, fontWeight: "600" },
-	recentMeta: { fontSize: 11, marginTop: 2 },
+	promptSend: { width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center" },
+	sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingBottom: 8, borderBottomWidth: 1 },
+	recentRow: { flexDirection: "row", alignItems: "center", gap: 10, borderBottomWidth: 1, paddingVertical: 13 },
+	recentTitle: { fontSize: 15, fontWeight: "500" },
 	emptyText: { fontSize: 13, textAlign: "center", marginTop: 24, lineHeight: 19 },
 	tabBar: { flexDirection: "row", borderTopWidth: 1, paddingVertical: 8 },
 	tabItem: { flex: 1, alignItems: "center", gap: 3 },
-	tabLabel: { fontSize: 10, fontWeight: "600" },
+	tabLabel: { fontFamily: FONT.mono, fontSize: 10, fontWeight: "500" },
 	drawerBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.52)", flexDirection: "row" },
 	drawer: { width: 280, maxWidth: "82%", height: "100%", borderRightWidth: 1 },
 	drawerHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 14, paddingVertical: 12 },
