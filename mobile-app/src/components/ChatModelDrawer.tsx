@@ -1,7 +1,8 @@
-import React, { useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import React, { useRef, useState } from "react";
+import { Animated, Modal, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Check, ChevronDown, ChevronUp } from "lucide-react-native";
 import { useTheme } from "../theme/themes";
+import { haptic } from "../lib/haptics";
 import type { ProviderConfig, ThinkingLevel } from "../types";
 
 const THINKING_OPTIONS: { id: ThinkingLevel; label: string; desc: string }[] = [
@@ -38,6 +39,25 @@ export function ChatModelDrawer({
 }) {
 	const { theme } = useTheme();
 	const [thinkingExpanded, setThinkingExpanded] = useState(true);
+	const dragY = useRef(new Animated.Value(0)).current;
+
+	const panResponder = useRef(
+		PanResponder.create({
+			onMoveShouldSetPanResponder: (_, g) => g.dy < -8 || g.dy > 8,
+			onPanResponderMove: (_, g) => {
+				if (g.dy < 0) dragY.setValue(g.dy);
+			},
+			onPanResponderRelease: (_, g) => {
+				if (g.dy < -55 || g.vy < -0.5) {
+					haptic.tap();
+					dragY.setValue(0);
+					onClose();
+				} else {
+					Animated.spring(dragY, { toValue: 0, useNativeDriver: true, bounciness: 4 }).start();
+				}
+			},
+		}),
+	).current;
 
 	const activeModel =
 		config.agent?.strongModel?.trim() ||
@@ -67,9 +87,10 @@ export function ChatModelDrawer({
 	return (
 		<Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
 			<Pressable style={styles.backdrop} onPress={onClose}>
-				<Pressable
-					style={[styles.sheet, { backgroundColor: theme.surface, borderColor: theme.border }]}
-					onPress={(e) => e.stopPropagation()}
+				<Animated.View
+					{...panResponder.panHandlers}
+					style={[styles.sheet, { backgroundColor: theme.surface, borderColor: theme.border, transform: [{ translateY: dragY }] }]}
+					onStartShouldSetResponder={() => true}
 				>
 					<ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
 						{/* Available Models */}
@@ -152,7 +173,8 @@ export function ChatModelDrawer({
 							</Text>
 						</Pressable>
 					</ScrollView>
-				</Pressable>
+					<View style={[styles.grabber, { backgroundColor: theme.border }]} />
+				</Animated.View>
 			</Pressable>
 		</Modal>
 	);
@@ -169,4 +191,5 @@ const styles = StyleSheet.create({
 	thinkingHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 18, paddingVertical: 10 },
 	thinkingHeaderTitle: { fontSize: 14, fontWeight: "600" },
 	footerBtn: { paddingVertical: 10, paddingHorizontal: 18, alignItems: "center" },
+	grabber: { width: 38, height: 4, borderRadius: 99, alignSelf: "center", marginTop: 2, marginBottom: 4 },
 });
