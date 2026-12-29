@@ -6,6 +6,9 @@ export interface AiTurnInput {
 	userText: string;
 	imageBase64?: string;
 	imageMime?: string;
+	pdfBase64?: string;
+	pdfName?: string;
+	toolContext?: string;
 	onToken?: (visibleTextSoFar: string) => void;
 	signal?: { aborted: boolean; onAbort?: () => void };
 }
@@ -298,7 +301,10 @@ function buildSystemPrompt(config: ProviderConfig, kind: "teach" | "practice"): 
 }
 
 export async function callAiProvider(config: ProviderConfig, input: AiTurnInput): Promise<AiTurnOutput> {
-	const system = buildSystemPrompt(config, input.kind);
+	const baseSys = buildSystemPrompt(config, input.kind);
+	const system = input.toolContext?.trim()
+		? `${baseSys}\n\n${input.toolContext.trim()}`
+		: baseSys;
 	const maxTurns = Math.min(40, Math.max(4, config.agent?.maxContextTurns ?? 16));
 	const msgs = [
 		...input.history.slice(-maxTurns).map((m) => ({
@@ -320,6 +326,9 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 			const parts: Record<string, unknown>[] = [{ text: m.text }];
 			if (i === msgs.length - 1 && input.imageBase64) {
 				parts.push({ inline_data: { mime_type: input.imageMime || "image/jpeg", data: input.imageBase64 } });
+			}
+			if (i === msgs.length - 1 && input.pdfBase64) {
+				parts.push({ inline_data: { mime_type: "application/pdf", data: input.pdfBase64 } });
 			}
 			return { role: m.role === "assistant" ? "model" : "user", parts };
 		});
@@ -345,14 +354,22 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 		if (!key) throw new Error("Add your Anthropic API key in Settings.");
 		const model = pickModel(config, input, config.anthropicModel.trim() || "claude-sonnet-4-20250514");
 		const messages = msgs.map((m, i) => {
-			if (i === msgs.length - 1 && input.imageBase64) {
-				return {
-					role: m.role,
-					content: [
-						{ type: "image", source: { type: "base64", media_type: input.imageMime || "image/jpeg", data: input.imageBase64 } },
-						{ type: "text", text: m.text },
-					],
-				};
+			if (i === msgs.length - 1 && (input.imageBase64 || input.pdfBase64)) {
+				const content: Record<string, unknown>[] = [];
+				if (input.pdfBase64) {
+					content.push({
+						type: "document",
+						source: { type: "base64", media_type: "application/pdf", data: input.pdfBase64 },
+					});
+				}
+				if (input.imageBase64) {
+					content.push({
+						type: "image",
+						source: { type: "base64", media_type: input.imageMime || "image/jpeg", data: input.imageBase64 },
+					});
+				}
+				content.push({ type: "text", text: m.text });
+				return { role: m.role, content };
 			}
 			return { role: m.role, content: m.text };
 		});
@@ -393,6 +410,9 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 	if (!baseUrl) throw new Error("Enter a custom OpenAI-compatible base URL in Settings.");
 	if (!isCustom && !apiKey) throw new Error("Add your OpenAI API key in Settings.");
 	if (!model) throw new Error("Enter a model name in Settings.");
+	if (input.pdfBase64) {
+		throw new Error("Native PDF reading requires Gemini or Anthropic. Switch your provider in the top model drawer.");
+	}
 
 	const messages = [
 		{ role: "system", content: system },

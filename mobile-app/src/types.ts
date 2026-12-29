@@ -104,6 +104,8 @@ export interface AgentConfig {
 	graphShowLabels?: boolean;
 }
 
+export type SttProvider = "groq" | "openai" | "deepgram";
+
 export interface ProviderConfig {
 	activeProvider: ProviderId;
 	geminiKey: string;
@@ -115,6 +117,10 @@ export interface ProviderConfig {
 	customBaseUrl: string;
 	customKey: string;
 	customModel: string;
+	tavilyKey?: string;
+	sttProvider?: SttProvider;
+	groqKey?: string;
+	deepgramKey?: string;
 	agent?: AgentConfig;
 }
 

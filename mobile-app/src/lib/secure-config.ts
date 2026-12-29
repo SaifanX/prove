@@ -36,6 +36,10 @@ export const DEFAULT_PROVIDER_CONFIG: ProviderConfig = {
 	customBaseUrl: "",
 	customKey: "",
 	customModel: "",
+	tavilyKey: "",
+	sttProvider: "groq",
+	groqKey: "",
+	deepgramKey: "",
 	agent: DEFAULT_AGENT_CONFIG,
 };
 

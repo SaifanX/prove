@@ -15,12 +15,19 @@ import {
 	type NativeSyntheticEvent,
 } from "react-native";
 import * as ImagePicker from "expo-image-picker";
+import * as DocumentPicker from "expo-document-picker";
+import { File as ExpoFile } from "expo-file-system";
+import { AudioModule, RecordingPresets, useAudioRecorder } from "expo-audio";
+import {
+	ActivityIndicator,
+} from "react-native";
 import {
 	ArrowDown,
 	ArrowUp,
 	BookmarkPlus,
 	ChevronDown,
 	ChevronRight,
+	FileText,
 	Layers,
 	Mic,
 	MoreVertical,
@@ -45,6 +52,8 @@ import {
 	upsertGraphNode,
 } from "../db/store";
 import { callAiProvider, estimateChatCost, getActiveModelLabel, getModelSpecs } from "../ai/providers";
+import { buildToolContext } from "../ai/tools";
+import { transcribeAudioFile } from "../lib/voice";
 import { DEFAULT_AGENT_CONFIG, DEFAULT_PROVIDER_CONFIG, loadProviderConfig, saveProviderConfig } from "../lib/secure-config";
 import { haptic } from "../lib/haptics";
 import { useTheme } from "../theme/themes";
@@ -333,6 +342,10 @@ export function ChatScreen({
 	const [sending, setSending] = useState(false);
 	const [streamingText, setStreamingText] = useState("");
 	const [image, setImage] = useState<{ uri: string; base64: string; mime: string } | null>(null);
+	const [pdf, setPdf] = useState<{ name: string; base64: string } | null>(null);
+	const [isRecording, setIsRecording] = useState(false);
+	const [transcribing, setTranscribing] = useState(false);
+	const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
 	const [providerCfg, setProviderCfg] = useState<ProviderConfig>(DEFAULT_PROVIDER_CONFIG);
 	const [modelLabel, setModelLabel] = useState("");
 	const [modelDrawerOpen, setModelDrawerOpen] = useState(false);
@@ -388,10 +401,73 @@ export function ChatScreen({
 		}
 	}, [streamingText]);
 
+	const toggleDictation = useCallback(async () => {
+		if (transcribing) return;
+		if (isRecording) {
+			haptic.tap();
+			setIsRecording(false);
+			setTranscribing(true);
+			try {
+				await audioRecorder.stop();
+				const uri = audioRecorder.uri;
+				if (!uri) {
+					dialog.toast("No recording captured", "error");
+					return;
+				}
+				const cfg = await loadProviderConfig();
+				const res = await transcribeAudioFile(uri, cfg);
+				if (res.ok && res.text) {
+					setInput((prev) => (prev.trim() ? `${prev.trim()} ${res.text}` : res.text!));
+					haptic.success();
+					dialog.toast(`Transcribed (${res.provider})`, "success");
+				} else {
+					dialog.toast(res.error || "Could not transcribe audio", "error");
+				}
+			} catch (err) {
+				dialog.toast(err instanceof Error ? err.message : "Dictation failed", "error");
+			} finally {
+				setTranscribing(false);
+			}
+			return;
+		}
+		try {
+			const perm = await AudioModule.requestRecordingPermissionsAsync();
+			if (!perm.granted) {
+				dialog.toast("Allow microphone access in Android settings", "error");
+				return;
+			}
+			haptic.medium();
+			await audioRecorder.prepareToRecordAsync();
+			audioRecorder.record();
+			setIsRecording(true);
+		} catch (err) {
+			dialog.toast(err instanceof Error ? err.message : "Could not start recording", "error");
+		}
+	}, [isRecording, transcribing, audioRecorder, dialog]);
+
 	const openAttachMenu = useCallback(() => {
 		dialog.actionSheet({
-			title: "Attach photo",
+			title: "Attach file or photo",
 			actions: [
+				{
+					label: "Upload PDF (Gemini / Claude)",
+					onPress: async () => {
+						try {
+							const res = await DocumentPicker.getDocumentAsync({
+								type: "application/pdf",
+								copyToCacheDirectory: true,
+							});
+							const asset = res.assets?.[0];
+							if (res.canceled || !asset) return;
+							const f = new ExpoFile(asset.uri);
+							const b64 = await f.base64();
+							setPdf({ name: asset.name || "document.pdf", base64: b64 });
+							dialog.toast(`Attached ${asset.name || "PDF"}`, "success");
+						} catch (err) {
+							dialog.toast(err instanceof Error ? err.message : "Could not read PDF", "error");
+						}
+					},
+				},
 				{
 					label: "Take photo (Camera)",
 					onPress: async () => {
@@ -447,7 +523,9 @@ export function ChatScreen({
 		setLastError(null);
 		isNearBottomRef.current = true;
 		const attached = image;
+		const attachedPdf = pdf;
 		setImage(null);
+		setPdf(null);
 
 		const signal: { aborted: boolean; onAbort?: () => void } = { aborted: false };
 		abortSignalRef.current = signal;
@@ -463,7 +541,7 @@ export function ChatScreen({
 
 			const userMsg = await addMessage(active.id, {
 				role: "user",
-				text: textToSend || "[Attached image]",
+				text: textToSend || (attachedPdf ? `[PDF: ${attachedPdf.name}]` : "[Attached image]"),
 				thinking,
 				confidence,
 			});
@@ -479,7 +557,12 @@ export function ChatScreen({
 			const cfg = await loadProviderConfig();
 			const promptWithReasoning = thinking
 				? `${textToSend}\nThinking: ${thinking}${typeof confidence === "number" ? ` (Confidence: ${confidence}%)` : ""}`
-				: textToSend || "Help me understand this image.";
+				: textToSend || (attachedPdf ? `Summarize and help me understand ${attachedPdf.name}.` : "Help me understand this image.");
+
+			const { context: toolContext, trace } = await buildToolContext(cfg, promptWithReasoning, active.id);
+			if (trace.usedWeb > 0) {
+				dialog.toast(`Used ${trace.usedWeb} web search results`, "info");
+			}
 
 			const reply = await callAiProvider(cfg, {
 				kind: active.kind,
@@ -487,6 +570,9 @@ export function ChatScreen({
 				userText: promptWithReasoning,
 				imageBase64: attached?.base64,
 				imageMime: attached?.mime,
+				pdfBase64: attachedPdf?.base64,
+				pdfName: attachedPdf?.name,
+				toolContext,
 				onToken: (partial) => setStreamingText(partial),
 				signal,
 			});
@@ -814,28 +900,40 @@ export function ChatScreen({
 						</Pressable>
 					</View>
 				)}
-				<View style={[styles.composerPill, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+				{pdf && (
+					<View style={[styles.pdfChip, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+						<FileText color={theme.textMuted} size={14} />
+						<Text style={{ color: theme.text, fontSize: 12, flex: 1 }} numberOfLines={1}>
+							{pdf.name}
+						</Text>
+						<Pressable onPress={() => setPdf(null)} hitSlop={8}>
+							<X color={theme.textMuted} size={14} />
+						</Pressable>
+					</View>
+				)}
+				<View style={[styles.composerPill, { backgroundColor: theme.surface, borderColor: isRecording ? theme.error : theme.hairline }]}>
 					<Pressable onPress={openAttachMenu} style={styles.pillPlusBtn} hitSlop={8} accessibilityLabel="Attach">
 						<Plus color={theme.textMuted} size={22} />
 					</Pressable>
 					<TextInput
 						value={input}
 						onChangeText={setInput}
-						placeholder={image ? "Ask about this photo…" : "Ask LearnHarness…"}
-						placeholderTextColor={theme.textMuted}
+						placeholder={isRecording ? "Listening… tap mic to stop" : transcribing ? "Transcribing…" : pdf ? "Ask about this PDF…" : image ? "Ask about this photo…" : "Ask LearnHarness…"}
+						placeholderTextColor={isRecording ? theme.error : theme.textMuted}
 						multiline
 						style={[styles.pillInput, { color: theme.text }]}
 					/>
 					<Pressable
-						onPress={() => {
-							haptic.tap();
-							dialog.toast("Tap the mic icon on your keyboard to dictate straight into this box.", "info");
-						}}
-						style={styles.pillMicBtn}
+						onPress={() => void toggleDictation()}
+						style={[styles.pillMicBtn, isRecording && { backgroundColor: theme.error }]}
 						hitSlop={6}
-						accessibilityLabel="Voice dictation"
+						accessibilityLabel={isRecording ? "Stop recording" : "Voice dictation"}
 					>
-						<Mic color={theme.textMuted} size={19} />
+						{transcribing ? (
+							<ActivityIndicator color={theme.textMuted} size="small" />
+						) : (
+							<Mic color={isRecording ? "#ffffff" : theme.textMuted} size={19} />
+						)}
 					</Pressable>
 					{sending ? (
 						<Pressable onPress={handleStop} style={[styles.pillSendBtn, { backgroundColor: theme.error }]}>
@@ -845,17 +943,17 @@ export function ChatScreen({
 						<Pressable
 							onPress={() => {
 								const text = input.trim();
-								if (!text && !image) return;
+								if (!text && !image && !pdf) return;
 								setInput("");
 								void sendTurn(text);
 							}}
-							disabled={!input.trim() && !image}
+							disabled={!input.trim() && !image && !pdf}
 							style={[
 								styles.pillSendBtn,
-								{ backgroundColor: input.trim() || image ? theme.primaryBg : theme.surfaceAlt },
+								{ backgroundColor: input.trim() || image || pdf ? theme.primaryBg : theme.surfaceAlt },
 							]}
 						>
-							<ArrowUp color={input.trim() || image ? theme.primaryFg : theme.textMuted} size={18} />
+							<ArrowUp color={input.trim() || image || pdf ? theme.primaryFg : theme.textMuted} size={18} />
 						</Pressable>
 					)}
 				</View>
@@ -954,7 +1052,8 @@ const styles = StyleSheet.create({
 	submitBtn: { borderRadius: 9, paddingVertical: 10, alignItems: "center", marginTop: 2 },
 	qExplainBox: { borderTopWidth: 1, paddingTop: 10, marginTop: 4, gap: 4 },
 	qExplainLabel: { fontSize: 10, fontWeight: "700", letterSpacing: 1.2 },
-	composerOuter: { paddingHorizontal: 14, paddingBottom: 12, paddingTop: 6 },
+	composerOuter: { paddingHorizontal: 14, paddingBottom: 12, paddingTop: 6, gap: 6 },
+	pdfChip: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7 },
 	composerPill: { flexDirection: "row", alignItems: "center", borderRadius: 28, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 6, gap: 6 },
 	pillPlusBtn: { width: 36, height: 36, borderRadius: 99, alignItems: "center", justifyContent: "center" },
 	pillInput: { flex: 1, minHeight: 36, maxHeight: 110, fontSize: 15, lineHeight: 20, paddingVertical: 6 },

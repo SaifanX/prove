@@ -523,6 +523,72 @@ export function SettingsScreen({
 					</View>
 
 					<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+						<Text style={[styles.groupLabel, { color: theme.textMuted }]}>VOICE DICTATION & WEB SEARCH</Text>
+						<Text style={[styles.hint, { color: theme.textMuted }]}>
+							Pick your preferred voice-to-text engine (Groq Whisper, OpenAI Whisper, or Deepgram) and add a Tavily key for live web search in chat.
+						</Text>
+						<View style={styles.chipRow}>
+							{([
+								["groq", "Groq Whisper"],
+								["openai", "OpenAI Whisper"],
+								["deepgram", "Deepgram"],
+							] as const).map(([id, lbl]) => {
+								const active = (cfg.sttProvider ?? "groq") === id;
+								return (
+									<Pressable
+										key={id}
+										onPress={() => setCfg({ ...cfg, sttProvider: id })}
+										style={[
+											styles.chip,
+											{
+												borderColor: active ? theme.text : theme.hairline,
+												backgroundColor: active ? theme.primaryBg : theme.background,
+											},
+										]}
+									>
+										<Text style={{ color: active ? theme.primaryFg : theme.textMuted, fontSize: 11, fontWeight: "600" }}>
+											{lbl}
+										</Text>
+									</Pressable>
+								);
+							})}
+						</View>
+						<TextInput
+							value={cfg.groqKey ?? ""}
+							onChangeText={(v) => setCfg({ ...cfg, groqKey: v })}
+							placeholder="Groq API key (for Whisper)"
+							placeholderTextColor={theme.textMuted}
+							secureTextEntry={!showKey}
+							autoCapitalize="none"
+							autoCorrect={false}
+							style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text }]}
+						/>
+						<TextInput
+							value={cfg.deepgramKey ?? ""}
+							onChangeText={(v) => setCfg({ ...cfg, deepgramKey: v })}
+							placeholder="Deepgram API key (for Nova-2)"
+							placeholderTextColor={theme.textMuted}
+							secureTextEntry={!showKey}
+							autoCapitalize="none"
+							autoCorrect={false}
+							style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text }]}
+						/>
+						<TextInput
+							value={cfg.tavilyKey ?? ""}
+							onChangeText={(v) => setCfg({ ...cfg, tavilyKey: v })}
+							placeholder="Tavily API key (for live Web Search)"
+							placeholderTextColor={theme.textMuted}
+							secureTextEntry={!showKey}
+							autoCapitalize="none"
+							autoCorrect={false}
+							style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text }]}
+						/>
+						<Pressable style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void save(cfg, "Voice & Search keys saved")}>
+							<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>Save Voice & Search Keys</Text>
+						</Pressable>
+					</View>
+
+					<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
 						<Text style={[styles.groupLabel, { color: theme.textMuted }]}>SUBSCRIPTIONS & EXTERNAL CLI</Text>
 						<Text style={[styles.hint, { color: theme.textMuted }]}>
 							ChatGPT, GitHub Copilot, Grok OAuth, Claude Code, and Antigravity (ACP) require desktop browser sessions or local CLI binaries, so they are available on the Desktop app only. On mobile, use API keys above (Gemini, OpenAI, Anthropic, OpenRouter, or Groq).
