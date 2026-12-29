@@ -50,8 +50,10 @@ export function ChatModelDrawer({
 			onPanResponderRelease: (_, g) => {
 				if (g.dy < -55 || g.vy < -0.5) {
 					haptic.tap();
-					dragY.setValue(0);
-					onClose();
+					Animated.timing(dragY, { toValue: -420, duration: 180, useNativeDriver: true }).start(() => {
+						dragY.setValue(0);
+						onClose();
+					});
 				} else {
 					Animated.spring(dragY, { toValue: 0, useNativeDriver: true, bounciness: 4 }).start();
 				}

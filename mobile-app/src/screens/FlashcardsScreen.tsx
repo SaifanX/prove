@@ -58,7 +58,8 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 			onMoveShouldSetPanResponder: (_, g) =>
 				showBackRef.current && (Math.abs(g.dx) > 16 || g.dy < -18),
 			onPanResponderMove: (_, g) => {
-				drag.setValue({ x: g.dx, y: Math.min(0, g.dy) });
+				const dy = g.dy > 0 ? g.dy * 0.2 : g.dy;
+				drag.setValue({ x: g.dx, y: dy });
 				let next: "again" | "good" | "easy" | null = null;
 				if (g.dx > 85) next = "good";
 				else if (g.dx < -85) next = "again";
@@ -70,13 +71,20 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 				}
 			},
 			onPanResponderRelease: (_, g) => {
-				if (g.dx > 90) {
-					void rateRef.current(3);
-				} else if (g.dx < -90) {
-					void rateRef.current(1);
-				} else if (g.dy < -90) {
-					void rateRef.current(4);
-				} else {
+				const flickRight = g.dx > 90 || (g.vx > 0.65 && g.dx > 35);
+				const flickLeft = g.dx < -90 || (g.vx < -0.65 && g.dx < -35);
+				const flickUp = g.dy < -90 || (g.vy < -0.65 && g.dy < -35);
+
+				const finishExit = (toValue: { x: number; y: number }, rating: Rating) => {
+					Animated.timing(drag, { toValue, duration: 180, useNativeDriver: true }).start(() => {
+						void rateRef.current(rating);
+					});
+				};
+
+				if (flickRight) finishExit({ x: 420, y: g.dy * 0.2 }, 3);
+				else if (flickLeft) finishExit({ x: -420, y: g.dy * 0.2 }, 1);
+				else if (flickUp) finishExit({ x: g.dx * 0.2, y: -520 }, 4);
+				else {
 					hintRef.current = null;
 					setSwipeHint(null);
 					Animated.spring(drag, { toValue: { x: 0, y: 0 }, useNativeDriver: true, bounciness: 5 }).start();
@@ -228,26 +236,44 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 			<View style={styles.toolbar}>
 				<View style={{ flex: 1 }}>
 					<Text style={[styles.metaLabel, { color: theme.textMuted }]}>
-						{dueCards.length} DUE · {cards.length} TOTAL · OFFLINE
+						{`${dueCards.length} due · ${cards.length} ${cards.length === 1 ? "card" : "cards"}`}
 					</Text>
 				</View>
-				<Pressable style={[styles.addBtn, { backgroundColor: theme.primaryBg }]} onPress={() => setAdding(true)}>
+				<Pressable
+					style={({ pressed }) => [
+						styles.addBtn,
+						{ backgroundColor: theme.primaryBg, opacity: pressed ? 0.8 : 1, transform: [{ scale: pressed ? 0.96 : 1 }] },
+					]}
+					onPress={() => {
+						haptic.tap();
+						setAdding(true);
+					}}
+				>
 					<Plus color={theme.primaryFg} size={17} />
 				</Pressable>
 			</View>
 
-			<Pressable
-				disabled={dueCards.length === 0}
-				style={[
-					styles.studyBtn,
-					{ backgroundColor: dueCards.length > 0 ? theme.primaryBg : theme.surface, borderColor: theme.hairline },
-				]}
-				onPress={() => setReviewing(true)}
-			>
-				<Text style={{ color: dueCards.length > 0 ? theme.primaryFg : theme.textMuted, fontWeight: "600", fontSize: 14 }}>
-					{dueCards.length > 0 ? `Study ${dueCards.length} due cards` : "No cards due right now"}
-				</Text>
-			</Pressable>
+			{dueCards.length > 0 && (
+				<Pressable
+					style={({ pressed }) => [
+						styles.studyBtn,
+						{
+							backgroundColor: theme.primaryBg,
+							borderColor: theme.hairline,
+							opacity: pressed ? 0.82 : 1,
+							transform: [{ scale: pressed ? 0.985 : 1 }],
+						},
+					]}
+					onPress={() => {
+						haptic.tap();
+						setReviewing(true);
+					}}
+				>
+					<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 14 }}>
+						{`Study ${dueCards.length} due ${dueCards.length === 1 ? "card" : "cards"}`}
+					</Text>
+				</Pressable>
+			)}
 
 			<FlatList
 				data={cards}
