@@ -64,6 +64,7 @@ import { useDialog } from "../components/DialogProvider";
 import { MarkdownText } from "../components/MarkdownText";
 import { ChatModelDrawer } from "../components/ChatModelDrawer";
 import { PlanGraphBlock } from "../components/PlanGraphBlock";
+import { SafeAreaView } from "react-native-safe-area-context";
 import type { PlanBlockData, ProviderConfig, StructuredQuestion, SyncChat, SyncMessage, ThinkingLevel } from "../types";
 
 const CONFIDENCE_STOPS = [0, 25, 50, 75, 100] as const;
@@ -408,6 +409,7 @@ export function ChatScreen({
 	const [modelLabel, setModelLabel] = useState("");
 	const [modelDrawerOpen, setModelDrawerOpen] = useState(false);
 	const [usageOpen, setUsageOpen] = useState(false);
+	const [planMapOpen, setPlanMapOpen] = useState(false);
 	const [lastError, setLastError] = useState<{ message: string; retryText: string } | null>(null);
 	const [showScrollDown, setShowScrollDown] = useState(false);
 
@@ -797,6 +799,7 @@ export function ChatScreen({
 		dialog.actionSheet({
 			title: chat?.title ?? "Chat options",
 			actions: [
+				{ label: "View Learning Plan", onPress: () => setPlanMapOpen(true) },
 				{ label: "Usage & stats", onPress: () => setUsageOpen(true) },
 				{ label: "Extract chat as Markdown", onPress: () => void handleExportMarkdown() },
 				...(chat && chat.id !== "__draft__"
@@ -875,6 +878,20 @@ export function ChatScreen({
 		}
 		return null;
 	}, [chat?.messages, answeredIds]);
+
+	const latestPlan = useMemo<PlanBlockData | null>(() => {
+		const list = chat?.messages ?? [];
+		for (let i = list.length - 1; i >= 0; i--) {
+			const pj = list[i]!.planJson;
+			if (pj) {
+				try {
+					const parsed = JSON.parse(pj) as PlanBlockData;
+					if (parsed?.steps?.length) return parsed;
+				} catch { /* ignore */ }
+			}
+		}
+		return null;
+	}, [chat?.messages]);
 
 	const renderItem = useCallback(
 		({ item }: { item: SyncMessage }) => (
@@ -1101,6 +1118,54 @@ export function ChatScreen({
 				onSelectThinking={(lvl) => void handleSelectThinking(lvl)}
 				onOpenProviders={() => onOpenSettings?.()}
 			/>
+
+			{/* Main Learning Plan Map Modal (opened from ⋮ menu) */}
+			<Modal visible={planMapOpen} animationType="fade" onRequestClose={() => setPlanMapOpen(false)}>
+				<SafeAreaView style={{ flex: 1, backgroundColor: theme.background }} edges={["top", "bottom"]}>
+					<View style={[styles.chatHeader, { borderBottomWidth: 1, borderBottomColor: theme.hairline, paddingHorizontal: 14 }]}>
+						<Text style={{ flex: 1, color: theme.text, fontSize: 17, fontWeight: "600" }} numberOfLines={1}>
+							{latestPlan?.title || "Learning Plan"}
+						</Text>
+						<Pressable onPress={() => setPlanMapOpen(false)} hitSlop={8}>
+							<X color={theme.text} size={20} />
+						</Pressable>
+					</View>
+					<ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16 }}>
+						{latestPlan ? (
+							<>
+								<PlanGraphBlock plan={latestPlan} />
+								<View style={{ marginTop: 14, gap: 8 }}>
+									{latestPlan.steps.map((s, idx) => (
+										<View
+											key={s.id}
+											style={{
+												flexDirection: "row",
+												alignItems: "center",
+												gap: 10,
+												borderWidth: 1,
+												borderColor: theme.hairline,
+												backgroundColor: theme.surface,
+												borderRadius: 10,
+												paddingHorizontal: 12,
+												paddingVertical: 10,
+											}}
+										>
+											<Text style={{ fontSize: 11, fontWeight: "700", color: s.status === "done" ? theme.success : s.status === "current" ? theme.accent : theme.textMuted }}>
+												{`${idx + 1}. ${(s.status ?? "pending").toUpperCase()}`}
+											</Text>
+											<Text style={{ flex: 1, color: theme.text, fontSize: 14 }}>{s.label}</Text>
+										</View>
+									))}
+								</View>
+							</>
+						) : (
+							<Text style={{ color: theme.textMuted, fontSize: 14, textAlign: "center", marginTop: 48, lineHeight: 21 }}>
+								No study plan map in this session yet. Ask the tutor to build a roadmap or study plan for your topic!
+							</Text>
+						)}
+					</ScrollView>
+				</SafeAreaView>
+			</Modal>
 
 			<Modal visible={usageOpen} transparent animationType="fade" onRequestClose={() => setUsageOpen(false)}>
 				<Pressable style={styles.usageBackdrop} onPress={() => setUsageOpen(false)}>

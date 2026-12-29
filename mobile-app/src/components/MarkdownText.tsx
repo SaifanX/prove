@@ -3,6 +3,7 @@ import { Linking, Pressable, ScrollView, Share, StyleSheet, Text, View } from "r
 import { Copy } from "lucide-react-native";
 import { useTheme } from "../theme/themes";
 import { useDialog } from "./DialogProvider";
+import { hasLatex, KatexWebBlock } from "./KatexWebBlock";
 
 const SUPERSCRIPTS: Record<string, string> = {
 	"0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
@@ -323,6 +324,11 @@ export const MarkdownText = React.memo(function MarkdownText({
 	}, [dialog]);
 
 	if (inlineOnly) {
+		if (hasLatex(normalizedContent)) {
+			const fs = typeof textStyle?.fontSize === "number" ? textStyle.fontSize : 14;
+			const isBold = textStyle?.fontWeight === "600" || textStyle?.fontWeight === "700";
+			return <KatexWebBlock content={normalizedContent} fontSize={fs} bold={isBold} nonInteractive />;
+		}
 		return (
 			<Text selectable style={[styles.body, { color: theme.text }, textStyle]}>
 				{renderInline(normalizedContent, theme)}
@@ -353,7 +359,6 @@ export const MarkdownText = React.memo(function MarkdownText({
 					);
 				}
 				if (b.kind === "math") {
-					const pretty = formatLatex(b.body);
 					return (
 						<View key={i} style={[styles.box, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
 							<View style={[styles.boxHeader, { borderBottomColor: theme.hairline }]}>
@@ -363,9 +368,9 @@ export const MarkdownText = React.memo(function MarkdownText({
 									<Text style={[styles.copyLabel, { color: theme.textMuted }]}>Copy</Text>
 								</Pressable>
 							</View>
-							<ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.boxPad, { alignItems: "center" }]}>
-								<Text selectable style={[styles.mathText, { color: theme.code }]}>{pretty}</Text>
-							</ScrollView>
+							<View style={styles.boxPad}>
+								<KatexWebBlock content={b.body} displayMode fontSize={16} />
+							</View>
 						</View>
 					);
 				}
@@ -396,21 +401,34 @@ export const MarkdownText = React.memo(function MarkdownText({
 				if (b.kind === "quote") {
 					return (
 						<View key={i} style={[styles.quote, { borderLeftColor: theme.border, backgroundColor: theme.surfaceAlt }]}>
-							<Text selectable style={[styles.body, { color: theme.textMuted, fontStyle: "italic" }]}>
-								{renderInline(b.text, theme)}
-							</Text>
+							{hasLatex(b.text) ? (
+								<KatexWebBlock content={b.text} fontSize={15} muted />
+							) : (
+								<Text selectable style={[styles.body, { color: theme.textMuted, fontStyle: "italic" }]}>
+									{renderInline(b.text, theme)}
+								</Text>
+							)}
 						</View>
 					);
 				}
 				if (b.kind === "heading") {
 					const st = b.level === 1 ? styles.h1 : b.level === 2 ? styles.h2 : styles.h3;
+					if (hasLatex(b.text)) {
+						return <KatexWebBlock key={i} content={b.text} fontSize={b.level === 1 ? 19 : b.level === 2 ? 17 : 15} bold />;
+					}
 					return <Text key={i} selectable style={[st, { color: theme.text }]}>{renderInline(b.text, theme)}</Text>;
 				}
 				if (b.kind === "ul") {
 					return (
 						<View key={i} style={[styles.listRow, { paddingLeft: 4 + b.indent * 14 }]}>
 							<Text style={[styles.marker, { color: theme.textMuted }]}>•</Text>
-							<Text selectable style={[styles.body, { color: theme.text, flex: 1 }]}>{renderInline(b.text, theme)}</Text>
+							<View style={{ flex: 1 }}>
+								{hasLatex(b.text) ? (
+									<KatexWebBlock content={b.text} fontSize={15} />
+								) : (
+									<Text selectable style={[styles.body, { color: theme.text }]}>{renderInline(b.text, theme)}</Text>
+								)}
+							</View>
 						</View>
 					);
 				}
@@ -418,9 +436,18 @@ export const MarkdownText = React.memo(function MarkdownText({
 					return (
 						<View key={i} style={[styles.listRow, { paddingLeft: 4 + b.indent * 14 }]}>
 							<Text style={[styles.marker, { color: theme.textMuted }]}>{b.marker}</Text>
-							<Text selectable style={[styles.body, { color: theme.text, flex: 1 }]}>{renderInline(b.text, theme)}</Text>
+							<View style={{ flex: 1 }}>
+								{hasLatex(b.text) ? (
+									<KatexWebBlock content={b.text} fontSize={15} />
+								) : (
+									<Text selectable style={[styles.body, { color: theme.text }]}>{renderInline(b.text, theme)}</Text>
+								)}
+							</View>
 						</View>
 					);
+				}
+				if (hasLatex(b.text)) {
+					return <KatexWebBlock key={i} content={b.text} fontSize={15} />;
 				}
 				return <Text key={i} selectable style={[styles.body, { color: theme.text }]}>{renderInline(b.text, theme)}</Text>;
 			})}
