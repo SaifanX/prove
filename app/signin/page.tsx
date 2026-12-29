@@ -80,6 +80,7 @@ export default function SignInPage() {
 							onChange={(e) => setUsername(e.target.value)}
 							autoComplete="username"
 							placeholder="e.g. saifan"
+							maxLength={64}
 							required
 							disabled={pending}
 						/>
@@ -114,12 +115,16 @@ export default function SignInPage() {
 					</div>
 
 					{error && (
-						<p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+						<p role="alert" className="break-words rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
 							{error}
 						</p>
 					)}
 
-					<Button type="submit" className="w-full" disabled={pending}>
+					<Button
+						type="submit"
+						className="w-full transition-[transform,opacity] duration-100 active:scale-[0.98]"
+						disabled={pending}
+					>
 						{pending ? "Signing in…" : "Sign in"}
 					</Button>
 				</form>

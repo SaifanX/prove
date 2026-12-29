@@ -46,13 +46,27 @@ export function AccountSection() {
 		<SettingsGroup label="Account & Cloud Sync">
 			<SettingsRow
 				label="Convex Cloud Sync"
-				hint={status ?? "Push local lessons, graph nodes, and flashcards to your account and pull updates from mobile."}
+				hint={
+					<span className="break-words">
+						{status ?? "Push local lessons, graph nodes, and flashcards to your account and pull updates from mobile."}
+					</span>
+				}
 			>
-				<div className="flex items-center gap-2">
-					<Button size="sm" onClick={() => void runSync()} disabled={syncing}>
+				<div className="flex flex-wrap items-center gap-2">
+					<Button
+						size="sm"
+						onClick={() => void runSync()}
+						disabled={syncing}
+						className="transition-[transform,opacity] duration-100 active:scale-[0.97]"
+					>
 						{syncing ? "Syncing…" : "Sync Now"}
 					</Button>
-					<Button size="sm" variant="outline" onClick={() => void handleSignOut()}>
+					<Button
+						size="sm"
+						variant="outline"
+						onClick={() => void handleSignOut()}
+						className="transition-[transform,opacity] duration-100 active:scale-[0.97]"
+					>
 						Sign Out
 					</Button>
 				</div>

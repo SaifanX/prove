@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useConvexAuth } from "convex/react";
 
@@ -10,6 +10,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
 	const pathname = usePathname();
 	const router = useRouter();
 	const { isAuthenticated, isLoading } = useConvexAuth();
+	const [syncState, setSyncState] = useState<"idle" | "syncing" | "offline">("idle");
 
 	const isPublic =
 		PUBLIC_PATHS.includes(pathname) || pathname.startsWith("/companion");
@@ -27,7 +28,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
 	useEffect(() => {
 		if (!isAuthenticated || isPublic) return;
 		const syncOnce = () => {
-			void fetch("/api/convex-sync", { method: "POST" }).catch(() => {});
+			setSyncState("syncing");
+			fetch("/api/convex-sync", { method: "POST" })
+				.then((res) => setSyncState(res.ok ? "idle" : "offline"))
+				.catch(() => setSyncState("offline"));
 		};
 		syncOnce();
 		const id = setInterval(syncOnce, 90_000);
@@ -44,5 +48,17 @@ export function AuthGate({ children }: { children: ReactNode }) {
 		);
 	}
 
-	return <>{children}</>;
+	return (
+		<>
+			{children}
+			{syncState !== "idle" && (
+				<div
+					role="status"
+					className="pointer-events-none fixed bottom-3 right-3 z-50 rounded-full border border-border bg-card px-2.5 py-1 font-mono text-[10px] text-muted-foreground shadow-sm"
+				>
+					{syncState === "syncing" ? "Syncing…" : "Offline"}
+				</div>
+			)}
+		</>
+	);
 }
