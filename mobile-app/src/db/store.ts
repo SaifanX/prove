@@ -80,6 +80,17 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN thinking TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN confidence INTEGER"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN answer_json TEXT"); } catch { /* exists */ }
+		try { await db.execAsync("ALTER TABLE chats ADD COLUMN pinned INTEGER DEFAULT 0"); } catch { /* exists */ }
+		try {
+			await db.execAsync(`
+				CREATE TABLE IF NOT EXISTS calibration_events (
+					id TEXT PRIMARY KEY,
+					confidence INTEGER NOT NULL,
+					is_correct INTEGER NOT NULL,
+					created_at TEXT NOT NULL
+				);
+			`);
+		} catch { /* ignore */ }
 		return db;
 	})();
 	return dbPromise;
@@ -91,10 +102,10 @@ export function makeId(prefix: string): string {
 
 // ── Chats & Messages ─────────────────────────────────────────────────────────
 
-export async function listChats(): Promise<SyncChat[]> {
+export async function listChats(): Promise<(SyncChat & { pinned?: boolean })[]> {
 	const db = await getDb();
-	const rows = await db.getAllAsync<{ id: string; title: string; kind: string; created_at: string; updated_at: string }>(
-		"SELECT * FROM chats ORDER BY updated_at DESC",
+	const rows = await db.getAllAsync<{ id: string; title: string; kind: string; created_at: string; updated_at: string; pinned?: number }>(
+		"SELECT * FROM chats ORDER BY COALESCE(pinned, 0) DESC, updated_at DESC",
 	);
 	return rows.map((r) => ({
 		id: r.id,
@@ -102,8 +113,84 @@ export async function listChats(): Promise<SyncChat[]> {
 		kind: r.kind === "practice" ? "practice" : "teach",
 		createdAt: r.created_at,
 		updatedAt: r.updated_at,
+		pinned: r.pinned === 1,
 		messages: [],
 	}));
+}
+
+export async function togglePinChat(chatId: string, pinned: boolean): Promise<void> {
+	const db = await getDb();
+	await db.runAsync("UPDATE chats SET pinned = ? WHERE id = ?", [pinned ? 1 : 0, chatId]);
+}
+
+export async function logCalibration(confidence: number, isCorrect: boolean): Promise<void> {
+	const db = await getDb();
+	await db.runAsync(
+		"INSERT INTO calibration_events (id, confidence, is_correct, created_at) VALUES (?, ?, ?, ?)",
+		[makeId("cal"), confidence, isCorrect ? 1 : 0, new Date().toISOString()],
+	);
+}
+
+export interface CalibrationStats {
+	total: number;
+	correct: number;
+	highConfTotal: number;
+	highConfCorrect: number;
+}
+
+export async function getCalibrationStats(): Promise<CalibrationStats> {
+	const db = await getDb();
+	const rows = await db.getAllAsync<{ confidence: number; is_correct: number }>(
+		"SELECT confidence, is_correct FROM calibration_events",
+	);
+	let correct = 0;
+	let highConfTotal = 0;
+	let highConfCorrect = 0;
+	for (const r of rows) {
+		if (r.is_correct === 1) correct += 1;
+		if (r.confidence >= 75) {
+			highConfTotal += 1;
+			if (r.is_correct === 1) highConfCorrect += 1;
+		}
+	}
+	return { total: rows.length, correct, highConfTotal, highConfCorrect };
+}
+
+export interface UsageStats {
+	chats: number;
+	messages: number;
+	userMessages: number;
+	assistantMessages: number;
+	estTokens: number;
+	nodes: number;
+	cards: number;
+}
+
+export async function getTotalUsageStats(): Promise<UsageStats> {
+	const db = await getDb();
+	const [chats, msgs, nodes, cards] = await Promise.all([
+		db.getFirstAsync<{ c: number }>("SELECT COUNT(*) AS c FROM chats"),
+		db.getAllAsync<{ role: string; text: string; thinking: string | null }>("SELECT role, text, thinking FROM messages"),
+		db.getFirstAsync<{ c: number }>("SELECT COUNT(*) AS c FROM graph_nodes WHERE deleted = 0"),
+		db.getFirstAsync<{ c: number }>("SELECT COUNT(*) AS c FROM flashcards WHERE deleted = 0"),
+	]);
+	let chars = 0;
+	let userMessages = 0;
+	let assistantMessages = 0;
+	for (const m of msgs) {
+		chars += (m.text?.length ?? 0) + (m.thinking?.length ?? 0);
+		if (m.role === "user") userMessages += 1;
+		else assistantMessages += 1;
+	}
+	return {
+		chats: chats?.c ?? 0,
+		messages: msgs.length,
+		userMessages,
+		assistantMessages,
+		estTokens: Math.round(chars / 4),
+		nodes: nodes?.c ?? 0,
+		cards: cards?.c ?? 0,
+	};
 }
 
 export async function getChatWithMessages(chatId: string): Promise<SyncChat | null> {

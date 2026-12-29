@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import * as Notifications from "expo-notifications";
+import * as ImagePicker from "expo-image-picker";
 import {
 	Bot,
 	CheckCircle2,
 	ChevronLeft,
 	ChevronRight,
+	Clock,
 	Cloud,
 	Eye,
 	EyeOff,
@@ -14,11 +17,13 @@ import {
 	LogOut,
 	Palette,
 	RefreshCw,
-	Settings as SettingsIcon,
+	ShieldCheck,
 	Sparkles,
+	User,
 	Waypoints,
 	XCircle,
 } from "lucide-react-native";
+import { getCalibrationStats, getTotalUsageStats, type CalibrationStats, type UsageStats } from "../db/store";
 import {
 	DEFAULT_AGENT_CONFIG,
 	DEFAULT_PROVIDER_CONFIG,
@@ -38,7 +43,7 @@ import type { AgentConfig, ProviderConfig, ProviderId, ThinkingLevel, TutorStyle
 
 const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high"];
 
-type SectionId = "menu" | "providers" | "agent" | "appearance" | "graph" | "general";
+type SectionId = "menu" | "profile" | "usage" | "providers" | "agent" | "appearance" | "graph" | "permissions";
 
 const PROVIDERS: { id: ProviderId; label: string }[] = [
 	{ id: "gemini", label: "Gemini" },
@@ -91,11 +96,32 @@ export function SettingsScreen({
 	const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 	const [fetchingModels, setFetchingModels] = useState(false);
 	const [availableModels, setAvailableModels] = useState<string[]>([]);
+	const [usage, setUsage] = useState<UsageStats | null>(null);
+	const [calibration, setCalibration] = useState<CalibrationStats | null>(null);
+	const [perms, setPerms] = useState<{ notif: string; camera: string; media: string }>({
+		notif: "unknown",
+		camera: "unknown",
+		media: "unknown",
+	});
+
+	const refreshPerms = async () => {
+		try {
+			const [n, c, m] = await Promise.all([
+				Notifications.getPermissionsAsync(),
+				ImagePicker.getCameraPermissionsAsync(),
+				ImagePicker.getMediaLibraryPermissionsAsync(),
+			]);
+			setPerms({ notif: n.status, camera: c.status, media: m.status });
+		} catch { /* ignore */ }
+	};
 
 	useEffect(() => {
 		void (async () => {
 			setCfg(await loadProviderConfig());
 			setLastSync(await loadLastCloudSync());
+			setUsage(await getTotalUsageStats());
+			setCalibration(await getCalibrationStats());
+			await refreshPerms();
 		})();
 	}, []);
 
@@ -200,64 +226,78 @@ export function SettingsScreen({
 		</Pressable>
 	);
 
-	// ── Level 1: Desktop-Matched Section Nav Menu ─────────────────────────────
+	// ── Level 1: Grouped Dark Settings (matches Screenshot 4) ─────────────────
 	if (section === "menu") {
-		const items = [
+		const topItems = [
 			{
-				id: "providers" as const,
-				label: "Providers",
-				sub: `${cfg.activeProvider.toUpperCase()} · ${currentModelValue || "default"}`,
-				Icon: KeyRound,
+				id: "profile" as const,
+				label: session ? session.username : "Manage account",
+				sub: session ? "Profile, storage & sync" : "Sign in or create an account",
+				Icon: User,
 			},
 			{
-				id: "agent" as const,
-				label: "Agent",
-				sub: `${currentAgent.style} · Strong / Cheap / Vision · Tools`,
-				Icon: Bot,
+				id: "usage" as const,
+				label: "Usage & calibration",
+				sub: usage ? `${usage.messages} msgs · ~${usage.estTokens.toLocaleString()} tokens` : "Stats & accuracy mirror",
+				Icon: Clock,
 			},
-			{
-				id: "appearance" as const,
-				label: "Appearance",
-				sub: theme.name,
-				Icon: Palette,
-			},
-			{
-				id: "graph" as const,
-				label: "Graph",
-				sub: `Auto-extract: ${currentAgent.autoExtractNodes ? "ON" : "OFF"}`,
-				Icon: Waypoints,
-			},
-			{
-				id: "general" as const,
-				label: "General",
-				sub: session ? `Signed in as ${session.username}` : "Offline mode · Cloud Sync",
-				Icon: SettingsIcon,
-			},
+		];
+		const prefItems = [
+			{ id: "providers" as const, label: "Providers", sub: `${cfg.activeProvider.toUpperCase()}`, Icon: KeyRound },
+			{ id: "agent" as const, label: "Agent", sub: currentAgent.style, Icon: Bot },
+			{ id: "appearance" as const, label: "Theme", sub: theme.name, Icon: Palette },
+			{ id: "graph" as const, label: "Graph", sub: currentAgent.autoExtractNodes ? "Auto-extract ON" : "Manual", Icon: Waypoints },
+			{ id: "permissions" as const, label: "Permissions", sub: "Notifications, camera, files", Icon: ShieldCheck },
 		];
 
 		return (
 			<ScrollView
 				style={[styles.root, { backgroundColor: theme.background }]}
-				contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 6, paddingBottom: 32 }}
+				contentContainerStyle={{ padding: 14, gap: 16, paddingBottom: 32 }}
 			>
-				{items.map(({ id, label, sub, Icon }) => (
-					<Pressable
-						key={id}
-						onPress={() => setSection(id)}
-						style={[styles.menuRow, { borderBottomColor: theme.hairline }]}
-					>
-						<Icon color={theme.textMuted} size={18} />
-						<View style={{ flex: 1 }}>
-							<Text style={[styles.menuLabel, { color: theme.text }]}>{label}</Text>
-							<Text style={[styles.menuSub, { color: theme.textMuted }]} numberOfLines={1}>
-								{sub}
-							</Text>
-						</View>
-						<ChevronRight color={theme.textMuted} size={16} />
-					</Pressable>
-				))}
+				<View style={[styles.iosGroup, { backgroundColor: theme.surface }]}>
+					{topItems.map(({ id, label, sub, Icon }, idx) => (
+						<Pressable
+							key={id}
+							onPress={() => setSection(id)}
+							style={[
+								styles.iosRow,
+								idx < topItems.length - 1 && { borderBottomWidth: 1, borderBottomColor: theme.hairline },
+							]}
+						>
+							<Icon color={theme.text} size={19} />
+							<View style={{ flex: 1 }}>
+								<Text style={[styles.menuLabel, { color: theme.text }]}>{label}</Text>
+								<Text style={[styles.menuSub, { color: theme.textMuted }]} numberOfLines={1}>{sub}</Text>
+							</View>
+							<ChevronRight color={theme.textMuted} size={17} />
+						</Pressable>
+					))}
+				</View>
+
+				<View style={{ gap: 8 }}>
+					<Text style={[styles.groupSectionLabel, { color: theme.textMuted }]}>Preferences</Text>
+					<View style={[styles.iosGroup, { backgroundColor: theme.surface }]}>
+						{prefItems.map(({ id, label, sub, Icon }, idx) => (
+							<Pressable
+								key={id}
+								onPress={() => setSection(id)}
+								style={[
+									styles.iosRow,
+									idx < prefItems.length - 1 && { borderBottomWidth: 1, borderBottomColor: theme.hairline },
+								]}
+							>
+								<Icon color={theme.text} size={19} />
+								<Text style={[styles.menuLabel, { color: theme.text, flex: 1 }]}>{label}</Text>
+								<Text style={[styles.menuSub, { color: theme.textMuted, marginRight: 2 }]}>{sub}</Text>
+								<ChevronRight color={theme.textMuted} size={17} />
+							</Pressable>
+						))}
+					</View>
+				</View>
+
 				<Text style={[styles.footnote, { color: theme.textMuted }]}>
-					Core plugins, community plugins, and desktop CLI integrations (Claude Code, Antigravity ACP) are desktop-only.
+					Core plugins, community plugins, and desktop CLI integrations are desktop-only.
 				</Text>
 			</ScrollView>
 		);
@@ -723,72 +763,192 @@ export function SettingsScreen({
 				</>
 			)}
 
-			{section === "general" && (
+			{section === "profile" && (
 				<>
-					{renderBackHeader("General")}
-					<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
-						<View style={styles.rowBetween}>
-							<Text style={[styles.groupLabel, { color: theme.textMuted }]}>ACCOUNT & CLOUD SYNC</Text>
-							<View
-								style={[
-									styles.pill,
-									{ borderColor: session ? theme.success : theme.hairline, backgroundColor: theme.background },
-								]}
-							>
-								<Text style={{ fontSize: 10, fontWeight: "600", color: session ? theme.success : theme.textMuted }}>
-									{session ? "SIGNED IN" : "OFFLINE"}
+					{renderBackHeader("Account")}
+					{/* Profile header (matches Screenshot 5) */}
+					<View style={styles.profileHeader}>
+						<View style={[styles.avatarCircle, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
+							<Text style={{ color: theme.text, fontSize: 28, fontWeight: "700" }}>
+								{(session?.username ?? "LH").slice(0, 2).toUpperCase()}
+							</Text>
+						</View>
+						<Text style={[styles.profileName, { color: theme.text }]}>
+							{session ? session.username : "Offline Learner"}
+						</Text>
+					</View>
+
+					<View style={[styles.iosGroup, { backgroundColor: theme.surface }]}>
+						<View style={[styles.iosRow, { borderBottomWidth: 1, borderBottomColor: theme.hairline }]}>
+							<Cloud color={theme.textMuted} size={18} />
+							<View style={{ flex: 1 }}>
+								<Text style={[styles.menuLabel, { color: theme.text }]}>Cloud Sync</Text>
+								<Text style={[styles.menuSub, { color: session ? theme.success : theme.textMuted }]}>
+									{session ? "Convex connected" : "Offline (local SQLite only)"}
 								</Text>
 							</View>
 						</View>
+						<View style={styles.iosRow}>
+							<Waypoints color={theme.textMuted} size={18} />
+							<Text style={[styles.menuLabel, { color: theme.text, flex: 1 }]}>Local data</Text>
+							<Text style={[styles.menuSub, { color: theme.textMuted }]}>
+								{usage ? `${usage.chats} chats · ${usage.nodes} nodes · ${usage.cards} cards` : "—"}
+							</Text>
+						</View>
+					</View>
 
-						{session ? (
-							<>
-								<View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-									<Cloud color={theme.text} size={16} />
-									<Text style={{ color: theme.text, fontSize: 14, fontWeight: "600" }}>
-										{session.username}
-									</Text>
-								</View>
-								<Text style={[styles.hint, { color: theme.textMuted }]}>
-									Your lessons, knowledge graph, and flashcards sync securely to your private Convex account.
+					{session ? (
+						<Pressable
+							style={[styles.iosGroup, { backgroundColor: theme.surface }]}
+							onPress={() => void handleSignOut()}
+						>
+							<View style={styles.iosRow}>
+								<LogOut color={theme.error} size={18} />
+								<Text style={[styles.menuLabel, { color: theme.error }]}>Log out</Text>
+							</View>
+						</Pressable>
+					) : (
+						<Pressable
+							style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]}
+							onPress={() => onRequestAuth?.()}
+						>
+							<LogIn color={theme.primaryFg} size={16} />
+							<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 14 }}>
+								Sign In / Create Account
+							</Text>
+						</Pressable>
+					)}
+
+					{/* Big SYNC bar at bottom (as marked in Screenshot 5) */}
+					{session && (
+						<View style={{ gap: 6, marginTop: 12 }}>
+							<Pressable
+								style={[styles.syncBarBtn, { backgroundColor: theme.primaryBg }]}
+								onPress={() => void runSync()}
+								disabled={syncing}
+							>
+								{syncing ? (
+									<ActivityIndicator color={theme.primaryFg} size="small" />
+								) : (
+									<RefreshCw color={theme.primaryFg} size={16} />
+								)}
+								<Text style={{ color: theme.primaryFg, fontWeight: "700", fontSize: 15, letterSpacing: 0.6 }}>
+									{syncing ? "SYNCING…" : "SYNC"}
 								</Text>
-								<Pressable
-									style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]}
-									onPress={() => void runSync()}
-									disabled={syncing}
-								>
-									{syncing ? <ActivityIndicator color={theme.primaryFg} size="small" /> : <RefreshCw color={theme.primaryFg} size={15} />}
-									<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
-										{syncing ? "Syncing…" : "Sync Now"}
-									</Text>
-								</Pressable>
-								<View style={styles.rowBetween}>
-									<Text style={[styles.meta, { color: theme.textMuted, flex: 1 }]} numberOfLines={1}>
-										{lastSync ? `Last synced ${new Date(lastSync).toLocaleTimeString()}` : "Not synced yet"}
-									</Text>
-									<Pressable onPress={() => void handleSignOut()} hitSlop={8} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-										<LogOut color={theme.error} size={12} />
-										<Text style={{ color: theme.error, fontSize: 11, fontWeight: "600" }}>Sign Out</Text>
-									</Pressable>
-								</View>
+							</Pressable>
+							<Text style={[styles.meta, { color: theme.textMuted, textAlign: "center" }]}>
+								{lastSync ? `Last synced ${new Date(lastSync).toLocaleTimeString()}` : "Not synced yet"}
+							</Text>
+						</View>
+					)}
+				</>
+			)}
+
+			{section === "usage" && (
+				<>
+					{renderBackHeader("Usage")}
+					<View style={[styles.iosGroup, { backgroundColor: theme.surface }]}>
+						{[
+							["Sessions", String(usage?.chats ?? 0)],
+							["Total messages", String(usage?.messages ?? 0)],
+							["Estimated tokens", (usage?.estTokens ?? 0).toLocaleString()],
+							["Knowledge nodes", String(usage?.nodes ?? 0)],
+							["Flashcards", String(usage?.cards ?? 0)],
+						].map(([k, v], idx, arr) => (
+							<View
+								key={k}
+								style={[
+									styles.iosRow,
+									idx < arr.length - 1 && { borderBottomWidth: 1, borderBottomColor: theme.hairline },
+								]}
+							>
+								<Text style={[styles.menuLabel, { color: theme.text, flex: 1 }]}>{k}</Text>
+								<Text style={[styles.menuSub, { color: theme.textMuted, fontSize: 14 }]}>{v}</Text>
+							</View>
+						))}
+					</View>
+
+					<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+						<Text style={[styles.groupLabel, { color: theme.textMuted }]}>CALIBRATION MIRROR</Text>
+						{calibration && calibration.total > 0 ? (
+							<>
+								<Text style={{ color: theme.text, fontSize: 15, fontWeight: "600", lineHeight: 22 }}>
+									{calibration.highConfTotal > 0
+										? `When you say 75%+, you're right ${Math.round((calibration.highConfCorrect / calibration.highConfTotal) * 100)}% of the time (${calibration.highConfCorrect}/${calibration.highConfTotal}).`
+										: `Overall quiz accuracy: ${Math.round((calibration.correct / calibration.total) * 100)}% (${calibration.correct}/${calibration.total}).`}
+								</Text>
+								<Text style={[styles.hint, { color: theme.textMuted }]}>
+									Tracked automatically whenever you submit a quiz with a confidence rating.
+								</Text>
 							</>
 						) : (
-							<>
-								<Text style={[styles.hint, { color: theme.textMuted }]}>
-									You are using LearnHarness offline. Create an account or sign in to back up and sync across devices.
-								</Text>
-								<Pressable
-									style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]}
-									onPress={() => onRequestAuth?.()}
-								>
-									<LogIn color={theme.primaryFg} size={15} />
-									<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
-										Sign In / Create Account
-									</Text>
-								</Pressable>
-							</>
+							<Text style={[styles.hint, { color: theme.textMuted }]}>
+								Answer a few quiz questions with confidence ratings to see how well your confidence matches reality.
+							</Text>
 						)}
 					</View>
+				</>
+			)}
+
+			{section === "permissions" && (
+				<>
+					{renderBackHeader("Permissions")}
+					<View style={[styles.iosGroup, { backgroundColor: theme.surface }]}>
+						{([
+							{
+								label: "Notifications",
+								status: perms.notif,
+								onRequest: async () => {
+									await Notifications.requestPermissionsAsync();
+									await refreshPerms();
+								},
+							},
+							{
+								label: "Camera",
+								status: perms.camera,
+								onRequest: async () => {
+									await ImagePicker.requestCameraPermissionsAsync();
+									await refreshPerms();
+								},
+							},
+							{
+								label: "Photos & files",
+								status: perms.media,
+								onRequest: async () => {
+									await ImagePicker.requestMediaLibraryPermissionsAsync();
+									await refreshPerms();
+								},
+							},
+						]).map((p, idx, arr) => (
+							<Pressable
+								key={p.label}
+								onPress={() => void p.onRequest()}
+								style={[
+									styles.iosRow,
+									idx < arr.length - 1 && { borderBottomWidth: 1, borderBottomColor: theme.hairline },
+								]}
+							>
+								<Text style={[styles.menuLabel, { color: theme.text, flex: 1 }]}>{p.label}</Text>
+								<Text
+									style={{
+										fontSize: 12,
+										fontWeight: "600",
+										color: p.status === "granted" ? theme.success : theme.textMuted,
+									}}
+								>
+									{p.status === "granted" ? "Allowed" : "Tap to allow"}
+								</Text>
+							</Pressable>
+						))}
+					</View>
+					<Pressable
+						style={[styles.secondaryBtn, { borderColor: theme.border, backgroundColor: theme.surface }]}
+						onPress={() => void Linking.openSettings()}
+					>
+						<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>
+							Open Android App Settings
+						</Text>
+					</Pressable>
 				</>
 			)}
 		</ScrollView>
@@ -797,6 +957,13 @@ export function SettingsScreen({
 
 const styles = StyleSheet.create({
 	root: { flex: 1 },
+	iosGroup: { borderRadius: 18, overflow: "hidden" },
+	iosRow: { flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: 16, paddingVertical: 15 },
+	groupSectionLabel: { fontSize: 13, fontWeight: "500", paddingHorizontal: 6 },
+	profileHeader: { alignItems: "center", gap: 12, paddingVertical: 12 },
+	avatarCircle: { width: 84, height: 84, borderRadius: 99, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+	profileName: { fontSize: 22, fontWeight: "700" },
+	syncBarBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 16, paddingVertical: 15 },
 	menuRow: { flexDirection: "row", alignItems: "center", gap: 14, borderBottomWidth: 1, paddingVertical: 15 },
 	menuLabel: { fontSize: 15, fontWeight: "600" },
 	menuSub: { fontSize: 11, marginTop: 2 },

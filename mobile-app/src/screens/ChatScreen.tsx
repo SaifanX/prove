@@ -3,8 +3,10 @@ import {
 	FlatList,
 	Image,
 	KeyboardAvoidingView,
+	Modal,
 	Platform,
 	Pressable,
+	Share,
 	StyleSheet,
 	Text,
 	TextInput,
@@ -13,15 +15,40 @@ import {
 	type NativeSyntheticEvent,
 } from "react-native";
 import * as ImagePicker from "expo-image-picker";
-import { ArrowDown, ArrowUp, ImagePlus, Layers, RotateCcw, Settings2, Square, X } from "lucide-react-native";
-import { addMessage, createChat, getChatWithMessages, makeId, renameChat, saveFlashcard, upsertGraphNode } from "../db/store";
+import {
+	ArrowDown,
+	ArrowUp,
+	BookmarkPlus,
+	ChevronDown,
+	Layers,
+	MoreVertical,
+	PanelLeftOpen,
+	Plus,
+	RotateCcw,
+	Settings2,
+	Square,
+	SquarePen,
+	X,
+} from "lucide-react-native";
+import {
+	addMessage,
+	createChat,
+	deleteChat,
+	getChatWithMessages,
+	logCalibration,
+	makeId,
+	renameChat,
+	saveFlashcard,
+	togglePinChat,
+	upsertGraphNode,
+} from "../db/store";
 import { callAiProvider, getActiveModelLabel } from "../ai/providers";
-import { loadProviderConfig } from "../lib/secure-config";
-import { useKeyboardHeight } from "../lib/useKeyboardHeight";
+import { DEFAULT_AGENT_CONFIG, DEFAULT_PROVIDER_CONFIG, loadProviderConfig, saveProviderConfig } from "../lib/secure-config";
 import { useTheme } from "../theme/themes";
 import { useDialog } from "../components/DialogProvider";
 import { MarkdownText } from "../components/MarkdownText";
-import type { StructuredQuestion, SyncChat, SyncMessage } from "../types";
+import { ChatModelDrawer } from "../components/ChatModelDrawer";
+import type { ProviderConfig, StructuredQuestion, SyncChat, SyncMessage, ThinkingLevel } from "../types";
 
 const CONFIDENCE_STOPS = [0, 25, 50, 75, 100] as const;
 
@@ -29,11 +56,13 @@ const QuestionCard = React.memo(function QuestionCard({
 	q,
 	alreadyAnswered,
 	onSubmitAnswer,
+	onQuickSaveCard,
 	disabled,
 }: {
 	q: StructuredQuestion;
 	alreadyAnswered: boolean;
 	onSubmitAnswer: (summary: string, thinking?: string, confidence?: number) => void;
+	onQuickSaveCard: (front: string, back: string) => void;
 	disabled: boolean;
 }) {
 	const { theme } = useTheme();
@@ -42,6 +71,7 @@ const QuestionCard = React.memo(function QuestionCard({
 	const [confidence, setConfidence] = useState<number>(50);
 	const [thinking, setThinking] = useState("");
 	const [localSubmitted, setLocalSubmitted] = useState(false);
+	const [savedCard, setSavedCard] = useState(false);
 	const submitted = alreadyAnswered || localSubmitted;
 
 	const canSubmit = !disabled && !submitted && (dontKnow || picked !== null || (!q.options?.length && thinking.trim().length > 0));
@@ -54,6 +84,10 @@ const QuestionCard = React.memo(function QuestionCard({
 			: picked !== null && q.options?.[picked]
 				? q.options[picked]!
 				: thinking.trim();
+		if (q.correctIndex !== undefined) {
+			const isCorrect = !dontKnow && picked === q.correctIndex;
+			void logCalibration(dontKnow ? 0 : confidence, isCorrect);
+		}
 		const text = dontKnow ? "I don't know." : `Answer: ${chosen}`;
 		onSubmitAnswer(text, thinking.trim() || undefined, dontKnow ? undefined : confidence);
 	};
@@ -63,7 +97,7 @@ const QuestionCard = React.memo(function QuestionCard({
 			<Text style={[styles.qLabel, { color: theme.textMuted }]}>
 				{q.type.toUpperCase()}{submitted ? " · ANSWERED" : ""}
 			</Text>
-			<Text style={[styles.qText, { color: theme.text }]}>{q.question}</Text>
+			<MarkdownText content={q.question} inlineOnly textStyle={styles.qText} />
 
 			{q.options?.map((opt, idx) => {
 				const selected = !dontKnow && picked === idx;
@@ -86,7 +120,7 @@ const QuestionCard = React.memo(function QuestionCard({
 						}}
 						style={[styles.qOption, { borderColor, backgroundColor: selected ? theme.surfaceAlt : theme.background }]}
 					>
-						<Text style={[styles.qOptionText, { color: theme.text }]}>{opt}</Text>
+						<MarkdownText content={opt} inlineOnly textStyle={styles.qOptionText} />
 					</Pressable>
 				);
 			})}
@@ -166,6 +200,19 @@ const QuestionCard = React.memo(function QuestionCard({
 				<View style={[styles.qExplainBox, { borderTopColor: theme.hairline }]}>
 					<Text style={[styles.qExplainLabel, { color: theme.textMuted }]}>WHY</Text>
 					<MarkdownText content={q.explanation} />
+					<Pressable
+						disabled={savedCard}
+						onPress={() => {
+							setSavedCard(true);
+							onQuickSaveCard(q.question, q.explanation || "");
+						}}
+						style={[styles.quickCardBtn, { borderColor: savedCard ? theme.success : theme.hairline }]}
+					>
+						<BookmarkPlus color={savedCard ? theme.success : theme.textMuted} size={13} />
+						<Text style={{ fontSize: 11, fontWeight: "600", color: savedCard ? theme.success : theme.textMuted }}>
+							{savedCard ? "Saved to Flashcards" : "Save as card"}
+						</Text>
+					</Pressable>
 				</View>
 			) : null}
 		</View>
@@ -178,12 +225,14 @@ const MessageRow = React.memo(function MessageRow({
 	sending,
 	onSubmitAnswer,
 	onMakeFlashcard,
+	onQuickSaveCard,
 }: {
 	item: SyncMessage;
 	alreadyAnswered: boolean;
 	sending: boolean;
 	onSubmitAnswer: (summary: string, thinking?: string, confidence?: number) => void;
 	onMakeFlashcard: (item: SyncMessage) => void;
+	onQuickSaveCard: (front: string, back: string) => void;
 }) {
 	const { theme } = useTheme();
 	const parsedQ = useMemo<StructuredQuestion | null>(() => {
@@ -218,6 +267,7 @@ const MessageRow = React.memo(function MessageRow({
 					alreadyAnswered={alreadyAnswered}
 					disabled={sending}
 					onSubmitAnswer={onSubmitAnswer}
+					onQuickSaveCard={onQuickSaveCard}
 				/>
 			)}
 			<View style={styles.actionBar}>
@@ -236,22 +286,32 @@ export function ChatScreen({
 	onCreated,
 	onTitleChange,
 	onOpenSettings,
+	onOpenDrawer,
+	onOpenGraph,
+	onNewChat,
+	onDeleted,
 }: {
 	chatId: string | null;
 	draftKind?: "teach" | "practice";
 	onCreated?: (newChatId: string) => void;
 	onTitleChange?: () => void;
 	onOpenSettings?: () => void;
+	onOpenDrawer?: () => void;
+	onOpenGraph?: () => void;
+	onNewChat?: () => void;
+	onDeleted?: () => void;
 }) {
 	const { theme } = useTheme();
 	const dialog = useDialog();
-	const keyboardHeight = useKeyboardHeight();
-	const [chat, setChat] = useState<SyncChat | null>(null);
+	const [chat, setChat] = useState<(SyncChat & { pinned?: boolean }) | null>(null);
 	const [input, setInput] = useState("");
 	const [sending, setSending] = useState(false);
 	const [streamingText, setStreamingText] = useState("");
 	const [image, setImage] = useState<{ uri: string; base64: string; mime: string } | null>(null);
+	const [providerCfg, setProviderCfg] = useState<ProviderConfig>(DEFAULT_PROVIDER_CONFIG);
 	const [modelLabel, setModelLabel] = useState("");
+	const [modelDrawerOpen, setModelDrawerOpen] = useState(false);
+	const [usageOpen, setUsageOpen] = useState(false);
 	const [lastError, setLastError] = useState<{ message: string; retryText: string } | null>(null);
 	const [showScrollDown, setShowScrollDown] = useState(false);
 
@@ -260,7 +320,10 @@ export function ChatScreen({
 	const abortSignalRef = useRef<{ aborted: boolean; onAbort?: () => void } | null>(null);
 
 	useEffect(() => {
-		void loadProviderConfig().then((cfg) => setModelLabel(getActiveModelLabel(cfg)));
+		void loadProviderConfig().then((cfg) => {
+			setProviderCfg(cfg);
+			setModelLabel(getActiveModelLabel(cfg));
+		});
 	}, [chatId]);
 
 	useEffect(() => {
@@ -286,12 +349,12 @@ export function ChatScreen({
 		setShowScrollDown(!near);
 	}, []);
 
-	// Scroll composer into view when Android keyboard opens
+	// Scroll down softly when streaming finishes or chat opens
 	useEffect(() => {
-		if (keyboardHeight > 0 && isNearBottomRef.current) {
-			setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+		if (streamingText && isNearBottomRef.current) {
+			listRef.current?.scrollToEnd({ animated: false });
 		}
-	}, [keyboardHeight]);
+	}, [streamingText]);
 
 	// Only auto-scroll when the user hasn't manually scrolled up
 	useEffect(() => {
@@ -472,6 +535,120 @@ export function ChatScreen({
 		return set;
 	}, [chat?.messages]);
 
+	const handleQuickSaveCard = useCallback(async (front: string, back: string) => {
+		const now = new Date().toISOString();
+		await saveFlashcard({
+			id: makeId("fc"),
+			deck: chat?.title || "General",
+			front: front.trim(),
+			back: back.trim().slice(0, 600),
+			dueAt: now,
+			intervalDays: 0,
+			ease: 2.5,
+			reps: 0,
+			lapses: 0,
+			updatedAt: now,
+		});
+		onTitleChange?.();
+		dialog.toast("Saved to Flashcards", "success");
+	}, [chat?.title, dialog, onTitleChange]);
+
+	const handleSelectModel = async (model: string) => {
+		const next: ProviderConfig = {
+			...providerCfg,
+			agent: { ...(providerCfg.agent ?? DEFAULT_AGENT_CONFIG), strongModel: model },
+		};
+		setProviderCfg(next);
+		setModelLabel(model);
+		await saveProviderConfig(next);
+		dialog.toast(`Model: ${model}`, "success");
+	};
+
+	const handleSelectThinking = async (level: ThinkingLevel) => {
+		const next: ProviderConfig = {
+			...providerCfg,
+			agent: { ...(providerCfg.agent ?? DEFAULT_AGENT_CONFIG), strongThinking: level },
+		};
+		setProviderCfg(next);
+		await saveProviderConfig(next);
+		dialog.toast(`Thinking: ${level}`, "success");
+	};
+
+	const handleExportMarkdown = async () => {
+		if (!chat || chat.messages.length === 0) {
+			dialog.toast("Nothing to export yet");
+			return;
+		}
+		const lines: string[] = [
+			`# ${chat.title}`,
+			`> Exported from LearnHarness (${chat.kind}) · ${new Date().toISOString()}`,
+			"",
+		];
+		for (const m of chat.messages) {
+			lines.push(`## ${m.role === "user" ? "You" : "Tutor"}`);
+			if (m.thinking) {
+				lines.push("", `<details><summary>Thinking${typeof m.confidence === "number" ? ` (${m.confidence}%)` : ""}</summary>`, "", m.thinking, "", "</details>", "");
+			}
+			lines.push(m.text);
+			if (m.questionJson) {
+				try {
+					const q = JSON.parse(m.questionJson) as StructuredQuestion;
+					lines.push("", `**Question (${q.type}):** ${q.question}`);
+					if (q.options?.length) lines.push(...q.options.map((o, i) => `- ${q.correctIndex === i ? "**[Correct]** " : ""}${o}`));
+					if (q.explanation) lines.push("", `**Why:** ${q.explanation}`);
+				} catch { /* ignore */ }
+			}
+			lines.push("", "---", "");
+		}
+		await Share.share({ message: lines.join("\n"), title: `${chat.title}.md` }).catch(() => {});
+	};
+
+	const openMoreMenu = () => {
+		dialog.actionSheet({
+			title: chat?.title ?? "Chat options",
+			actions: [
+				{ label: "Usage & stats", onPress: () => setUsageOpen(true) },
+				{ label: "Extract chat as Markdown", onPress: () => void handleExportMarkdown() },
+				...(chat && chat.id !== "__draft__"
+					? [
+							{
+								label: chat.pinned ? "Unpin chat" : "Pin chat",
+								onPress: async () => {
+									const next = !chat.pinned;
+									await togglePinChat(chat.id, next);
+									setChat({ ...chat, pinned: next });
+									onTitleChange?.();
+									dialog.toast(next ? "Chat pinned" : "Chat unpinned");
+								},
+							},
+						]
+					: []),
+				...(onOpenGraph ? [{ label: "Open Knowledge Graph", onPress: onOpenGraph }] : []),
+				...(chat && chat.id !== "__draft__"
+					? [
+							{
+								label: "Delete chat",
+								destructive: true,
+								onPress: async () => {
+									const ok = await dialog.confirm({
+										title: "Delete chat?",
+										message: `“${chat.title}” will be removed.`,
+										confirmLabel: "Delete",
+										destructive: true,
+									});
+									if (ok) {
+										await deleteChat(chat.id);
+										onTitleChange?.();
+										onDeleted?.();
+									}
+								},
+							},
+						]
+					: []),
+			],
+		});
+	};
+
 	const renderItem = useCallback(
 		({ item }: { item: SyncMessage }) => (
 			<MessageRow
@@ -480,17 +657,52 @@ export function ChatScreen({
 				sending={sending}
 				onSubmitAnswer={(summary, thinking, conf) => void sendTurn(summary, thinking, conf)}
 				onMakeFlashcard={(m) => void handleMakeFlashcard(m)}
+				onQuickSaveCard={(f, b) => void handleQuickSaveCard(f, b)}
 			/>
 		),
-		[answeredIds, sending, sendTurn, handleMakeFlashcard],
+		[answeredIds, sending, sendTurn, handleMakeFlashcard, handleQuickSaveCard],
 	);
+
+	const chatChars = useMemo(
+		() => (chat?.messages ?? []).reduce((sum, m) => sum + (m.text?.length ?? 0) + (m.thinking?.length ?? 0), 0),
+		[chat?.messages],
+	);
+	const activeThinking = providerCfg.agent?.strongThinking ?? "medium";
+	const thinkingShort = activeThinking.charAt(0).toUpperCase() + activeThinking.slice(1);
 
 	return (
 		<KeyboardAvoidingView
 			style={[styles.root, { backgroundColor: theme.background }]}
 			behavior="padding"
-			keyboardVerticalOffset={Platform.OS === "ios" ? 96 : 86}
+			keyboardVerticalOffset={Platform.OS === "ios" ? 44 : 24}
 		>
+			{/* Gemini-style clean top header: [=] [Model Thinking ⌄]   [New] [⋮] */}
+			<View style={[styles.chatHeader, { backgroundColor: theme.background }]}>
+				<Pressable onPress={onOpenDrawer} style={styles.hdrIcon} hitSlop={8} accessibilityLabel="Sessions">
+					<PanelLeftOpen color={theme.text} size={20} />
+				</Pressable>
+				<Pressable
+					onPress={() => setModelDrawerOpen(true)}
+					style={styles.modelDropdown}
+					hitSlop={6}
+				>
+					<Text style={[styles.modelDropdownMain, { color: theme.text }]} numberOfLines={1}>
+						{modelLabel || "Model"}
+					</Text>
+					<Text style={[styles.modelDropdownThink, { color: theme.textMuted }]}>
+						{thinkingShort}
+					</Text>
+					<ChevronDown color={theme.textMuted} size={15} />
+				</Pressable>
+				<View style={styles.hdrRight}>
+					<Pressable onPress={onNewChat} style={styles.hdrIcon} hitSlop={8} accessibilityLabel="New chat">
+						<SquarePen color={theme.text} size={19} />
+					</Pressable>
+					<Pressable onPress={openMoreMenu} style={styles.hdrIcon} hitSlop={8} accessibilityLabel="More options">
+						<MoreVertical color={theme.text} size={19} />
+					</Pressable>
+				</View>
+			</View>
 			<FlatList
 				ref={listRef}
 				data={chat?.messages ?? []}
@@ -565,65 +777,87 @@ export function ChatScreen({
 				</Pressable>
 			)}
 
+			{/* Gemini-style clean pill composer */}
 			<View style={styles.composerOuter}>
-				<View style={[styles.composerCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-					{image && (
-						<View style={styles.thumbRow}>
-							<Image source={{ uri: image.uri }} style={styles.thumb} />
-							<Pressable onPress={() => setImage(null)} style={[styles.thumbRemove, { backgroundColor: theme.background }]}>
-								<X color={theme.text} size={12} />
-							</Pressable>
-						</View>
-					)}
+				{image && (
+					<View style={styles.thumbRow}>
+						<Image source={{ uri: image.uri }} style={styles.thumb} />
+						<Pressable onPress={() => setImage(null)} style={[styles.thumbRemove, { backgroundColor: theme.background }]}>
+							<X color={theme.text} size={12} />
+						</Pressable>
+					</View>
+				)}
+				<View style={[styles.composerPill, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+					<Pressable onPress={openAttachMenu} style={styles.pillPlusBtn} hitSlop={8} accessibilityLabel="Attach">
+						<Plus color={theme.textMuted} size={22} />
+					</Pressable>
 					<TextInput
 						value={input}
 						onChangeText={setInput}
-						placeholder={image ? "Ask about this photo…" : "Message…"}
+						placeholder={image ? "Ask about this photo…" : "Ask LearnHarness…"}
 						placeholderTextColor={theme.textMuted}
 						multiline
-						style={[styles.input, { color: theme.text }]}
+						style={[styles.pillInput, { color: theme.text }]}
 					/>
-					<View style={styles.composerBar}>
-						<View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
-							<Pressable onPress={openAttachMenu} style={styles.attachBtn} hitSlop={8}>
-								<ImagePlus color={theme.textMuted} size={18} />
-							</Pressable>
-							{onOpenSettings && modelLabel ? (
-								<Pressable
-									onPress={onOpenSettings}
-									style={[styles.modelChip, { borderColor: theme.hairline, backgroundColor: theme.background }]}
-									hitSlop={4}
-								>
-									<Text style={{ color: theme.textMuted, fontSize: 10, fontWeight: "600" }} numberOfLines={1}>
-										{modelLabel}
-									</Text>
-								</Pressable>
-							) : null}
-						</View>
-						{sending ? (
-							<Pressable onPress={handleStop} style={[styles.sendBtn, { backgroundColor: theme.error }]}>
-								<Square color="#ffffff" size={12} fill="#ffffff" />
-							</Pressable>
-						) : (
-							<Pressable
-								onPress={() => {
-									const text = input.trim();
-									if (!text && !image) return;
-									setInput("");
-									void sendTurn(text);
-								}}
-								disabled={!input.trim() && !image}
-								style={[
-									styles.sendBtn,
-									{ backgroundColor: input.trim() || image ? theme.primaryBg : theme.hairline },
-								]}
-							>
-								<ArrowUp color={input.trim() || image ? theme.primaryFg : theme.textMuted} size={16} />
-							</Pressable>
-						)}
-					</View>
+					{sending ? (
+						<Pressable onPress={handleStop} style={[styles.pillSendBtn, { backgroundColor: theme.error }]}>
+							<Square color="#ffffff" size={12} fill="#ffffff" />
+						</Pressable>
+					) : (
+						<Pressable
+							onPress={() => {
+								const text = input.trim();
+								if (!text && !image) return;
+								setInput("");
+								void sendTurn(text);
+							}}
+							disabled={!input.trim() && !image}
+							style={[
+								styles.pillSendBtn,
+								{ backgroundColor: input.trim() || image ? theme.primaryBg : theme.surfaceAlt },
+							]}
+						>
+							<ArrowUp color={input.trim() || image ? theme.primaryFg : theme.textMuted} size={18} />
+						</Pressable>
+					)}
 				</View>
 			</View>
+
+			<ChatModelDrawer
+				visible={modelDrawerOpen}
+				config={providerCfg}
+				onClose={() => setModelDrawerOpen(false)}
+				onSelectModel={(m) => void handleSelectModel(m)}
+				onSelectThinking={(lvl) => void handleSelectThinking(lvl)}
+				onOpenProviders={() => onOpenSettings?.()}
+			/>
+
+			<Modal visible={usageOpen} transparent animationType="fade" onRequestClose={() => setUsageOpen(false)}>
+				<Pressable style={styles.usageBackdrop} onPress={() => setUsageOpen(false)}>
+					<Pressable style={[styles.usageCard, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={(e) => e.stopPropagation()}>
+						<View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+							<Text style={{ color: theme.text, fontSize: 16, fontWeight: "600" }}>Session Usage</Text>
+							<Pressable onPress={() => setUsageOpen(false)} hitSlop={8}><X color={theme.textMuted} size={18} /></Pressable>
+						</View>
+						<View style={styles.usageRow}>
+							<Text style={{ color: theme.textMuted, fontSize: 13 }}>Messages</Text>
+							<Text style={{ color: theme.text, fontSize: 14, fontWeight: "600" }}>{chat?.messages.length ?? 0}</Text>
+						</View>
+						<View style={styles.usageRow}>
+							<Text style={{ color: theme.textMuted, fontSize: 13 }}>Estimated tokens</Text>
+							<Text style={{ color: theme.text, fontSize: 14, fontWeight: "600" }}>{Math.round(chatChars / 4).toLocaleString()}</Text>
+						</View>
+						<View style={styles.usageRow}>
+							<Text style={{ color: theme.textMuted, fontSize: 13 }}>Model</Text>
+							<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>{modelLabel}</Text>
+						</View>
+						<View style={styles.usageRow}>
+							<Text style={{ color: theme.textMuted, fontSize: 13 }}>Thinking level</Text>
+							<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>{thinkingShort}</Text>
+						</View>
+					</Pressable>
+				</Pressable>
+			</Modal>
 		</KeyboardAvoidingView>
 	);
 }
@@ -652,8 +886,21 @@ const styles = StyleSheet.create({
 	submitBtn: { borderRadius: 9, paddingVertical: 10, alignItems: "center", marginTop: 2 },
 	qExplainBox: { borderTopWidth: 1, paddingTop: 10, marginTop: 4, gap: 4 },
 	qExplainLabel: { fontSize: 10, fontWeight: "700", letterSpacing: 1.2 },
-	composerOuter: { paddingHorizontal: 12, paddingBottom: 12, paddingTop: 4 },
-	composerCard: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 8 },
+	composerOuter: { paddingHorizontal: 14, paddingBottom: 12, paddingTop: 6 },
+	composerPill: { flexDirection: "row", alignItems: "center", borderRadius: 28, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 6, gap: 6 },
+	pillPlusBtn: { width: 36, height: 36, borderRadius: 99, alignItems: "center", justifyContent: "center" },
+	pillInput: { flex: 1, minHeight: 36, maxHeight: 110, fontSize: 15, lineHeight: 20, paddingVertical: 6 },
+	pillSendBtn: { width: 36, height: 36, borderRadius: 99, alignItems: "center", justifyContent: "center" },
+	chatHeader: { height: 52, flexDirection: "row", alignItems: "center", paddingHorizontal: 8, gap: 6 },
+	hdrIcon: { width: 36, height: 36, borderRadius: 99, alignItems: "center", justifyContent: "center" },
+	hdrRight: { flexDirection: "row", alignItems: "center" },
+	modelDropdown: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 6, paddingHorizontal: 4 },
+	modelDropdownMain: { fontSize: 16, fontWeight: "600", flexShrink: 1 },
+	modelDropdownThink: { fontSize: 14, fontWeight: "400" },
+	quickCardBtn: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 5, borderWidth: 1, borderRadius: 7, paddingHorizontal: 9, paddingVertical: 5, marginTop: 6 },
+	usageBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.6)", justifyContent: "center", padding: 24 },
+	usageCard: { borderRadius: 16, borderWidth: 1, padding: 18, gap: 12 },
+	usageRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
 	thumbRow: { flexDirection: "row", alignItems: "center", marginBottom: 8 },
 	thumb: { width: 52, height: 52, borderRadius: 8 },
 	thumbRemove: { position: "absolute", left: 38, top: -4, width: 20, height: 20, borderRadius: 99, alignItems: "center", justifyContent: "center" },

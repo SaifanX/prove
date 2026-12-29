@@ -33,8 +33,21 @@ function readBraced(s: string, start: number): { content: string; end: number } 
 	return null;
 }
 
+function normalizeLatexEscapes(input: string): string {
+	return input
+		.replace(/\\\\([a-zA-Z()[\]])/g, "\\$1")
+		.replace(/\\×/g, "×")
+		.replace(/\\·/g, "·")
+		.replace(/\\÷/g, "÷")
+		.replace(/\\±/g, "±");
+}
+
 function formatLatex(input: string): string {
-	let out = input.replace(/\\text\{([^}]*)\}/g, "$1").replace(/\\mathrm\{([^}]*)\}/g, "$1");
+	let out = normalizeLatexEscapes(input)
+		.replace(/\\text\{([^}]*)\}/g, "$1")
+		.replace(/\\mathrm\{([^}]*)\}/g, "$1")
+		.replace(/\\\(|\\\)/g, "")
+		.replace(/\\([()[\]])/g, "");
 
 	for (let pass = 0; pass < 4; pass++) {
 		const idx = out.indexOf("\\frac");
@@ -118,8 +131,9 @@ type Block =
 
 function parseBlocks(content: string): Block[] {
 	const blocks: Block[] = [];
-	const safe = typeof content === "string" ? content : "";
-	const normalized = safe.replace(/\\\[([\s\S]*?)\\\]/g, (_, m: string) => `\n$$\n${m.trim()}\n$$\n`);
+	const safe = normalizeLatexEscapes(typeof content === "string" ? content : "");
+	const normalized = safe
+		.replace(/\\\[([\s\S]*?)\\\]/g, (_, m: string) => `\n$$\n${m.trim()}\n$$\n`);
 	const codeSplit = normalized.split(/```/);
 
 	for (let ci = 0; ci < codeSplit.length; ci++) {
@@ -286,10 +300,19 @@ function renderInline(text: string, theme: ReturnType<typeof useTheme>["theme"])
 	return out;
 }
 
-export const MarkdownText = React.memo(function MarkdownText({ content }: { content: string }) {
+export const MarkdownText = React.memo(function MarkdownText({
+	content,
+	inlineOnly = false,
+	textStyle,
+}: {
+	content: string;
+	inlineOnly?: boolean;
+	textStyle?: import("react-native").TextStyle;
+}) {
 	const { theme } = useTheme();
 	const dialog = useDialog();
-	const blocks = useMemo(() => parseBlocks(content), [content]);
+	const normalizedContent = useMemo(() => normalizeLatexEscapes(typeof content === "string" ? content : ""), [content]);
+	const blocks = useMemo(() => (inlineOnly ? [] : parseBlocks(normalizedContent)), [normalizedContent, inlineOnly]);
 
 	const copyBlock = useCallback(async (text: string) => {
 		try {
@@ -298,6 +321,14 @@ export const MarkdownText = React.memo(function MarkdownText({ content }: { cont
 			dialog.toast("Could not share block", "error");
 		}
 	}, [dialog]);
+
+	if (inlineOnly) {
+		return (
+			<Text selectable style={[styles.body, { color: theme.text }, textStyle]}>
+				{renderInline(normalizedContent, theme)}
+			</Text>
+		);
+	}
 
 	return (
 		<View style={styles.root}>

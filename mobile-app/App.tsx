@@ -333,34 +333,28 @@ function MobileAppShell() {
 		<SafeAreaView style={[styles.root, { backgroundColor: theme.background }]} edges={["top", "bottom"]}>
 			<StatusBar style={theme.mode === "dark" ? "light" : "dark"} />
 
-			{/* Compact Header */}
-			<View style={[styles.topBar, { borderBottomColor: theme.hairline, backgroundColor: theme.background }]}>
-				{route === "chat" || route === "settings" ? (
-					<Pressable onPress={() => setRoute(lastTab)} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Back">
-						<X color={theme.text} size={20} />
-					</Pressable>
-				) : (
-					<Pressable onPress={() => setDrawerOpen(true)} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Sessions drawer">
-						<PanelLeftOpen color={theme.text} size={20} />
-					</Pressable>
-				)}
-				<Text style={[styles.topTitle, { color: theme.text }]} numberOfLines={1}>
-					{headerTitle}
-				</Text>
-				{route === "chat" ? (
-					<Pressable
-						onPress={() => setGraphSheetOpen(true)}
-						style={[styles.chip, { borderColor: theme.border, backgroundColor: theme.surface }]}
-					>
-						<Waypoints color={theme.textMuted} size={12} />
-						<Text style={[styles.chipText, { color: theme.textMuted }]}>GRAPH</Text>
-					</Pressable>
-				) : route === "settings" ? null : (
-					<Pressable onPress={() => setRoute("settings")} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Settings">
-						<Settings color={theme.textMuted} size={19} />
-					</Pressable>
-				)}
-			</View>
+			{/* Hide global topBar on Chat — ChatScreen renders its own Gemini-style header */}
+			{route !== "chat" && (
+				<View style={[styles.topBar, { borderBottomColor: theme.hairline, backgroundColor: theme.background }]}>
+					{route === "settings" ? (
+						<Pressable onPress={() => setRoute(lastTab)} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Back">
+							<X color={theme.text} size={20} />
+						</Pressable>
+					) : (
+						<Pressable onPress={() => setDrawerOpen(true)} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Sessions drawer">
+							<PanelLeftOpen color={theme.text} size={20} />
+						</Pressable>
+					)}
+					<Text style={[styles.topTitle, { color: theme.text }]} numberOfLines={1}>
+						{headerTitle}
+					</Text>
+					{route === "settings" ? null : (
+						<Pressable onPress={() => setRoute("settings")} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Settings">
+							<Settings color={theme.textMuted} size={19} />
+						</Pressable>
+					)}
+				</View>
+			)}
 
 			{/* Main Content */}
 			<View style={styles.body}>
@@ -371,6 +365,13 @@ function MobileAppShell() {
 						onCreated={(newId) => setActiveChatId(newId)}
 						onTitleChange={() => void refreshAll()}
 						onOpenSettings={() => setRoute("settings")}
+						onOpenDrawer={() => setDrawerOpen(true)}
+						onOpenGraph={() => setGraphSheetOpen(true)}
+						onNewChat={() => void openNewSession("teach")}
+						onDeleted={() => {
+							setActiveChatId(null);
+							setRoute("learn");
+						}}
 					/>
 				) : route === "graph" ? (
 					<GraphScreen onGraphChange={() => void refreshAll()} />
