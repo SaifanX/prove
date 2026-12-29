@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	ActivityIndicator,
+	Animated,
 	BackHandler,
 	Modal,
 	PanResponder,
@@ -81,6 +82,35 @@ function MobileAppShell() {
 	const [drawerOpen, setDrawerOpen] = useState(false);
 	const [graphSheetOpen, setGraphSheetOpen] = useState(false);
 	const settingsBackRef = useRef<(() => boolean) | null>(null);
+
+	const DRAWER_WIDTH = 284;
+	const drawerX = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
+	const drawerBackdropOpacity = drawerX.interpolate({
+		inputRange: [-DRAWER_WIDTH, 0],
+		outputRange: [0, 1],
+		extrapolate: "clamp",
+	});
+
+	const openDrawer = useCallback(() => {
+		setDrawerOpen(true);
+		Animated.spring(drawerX, {
+			toValue: 0,
+			useNativeDriver: true,
+			damping: 26,
+			stiffness: 280,
+			mass: 0.9,
+		}).start();
+	}, [drawerX]);
+
+	const closeDrawer = useCallback(() => {
+		Animated.timing(drawerX, {
+			toValue: -DRAWER_WIDTH,
+			duration: 190,
+			useNativeDriver: true,
+		}).start(() => {
+			setDrawerOpen(false);
+		});
+	}, [drawerX]);
 
 	const pushRoute = useCallback((next: Route) => {
 		haptic.select();
@@ -231,25 +261,25 @@ function MobileAppShell() {
 				return true;
 			}
 			if (drawerOpen) {
-				setDrawerOpen(false);
+				closeDrawer();
 				return true;
 			}
 			return popRoute();
 		});
 		return () => sub.remove();
-	}, [graphSheetOpen, drawerOpen, popRoute]);
+	}, [graphSheetOpen, drawerOpen, closeDrawer, popRoute]);
 
 	const goTab = (tab: Tab) => {
 		haptic.select();
 		setRouteStack((s) => (route === tab ? s : [...s.slice(-15), route]));
 		setRoute(tab);
-		setDrawerOpen(false);
+		if (drawerOpen) closeDrawer();
 	};
 
 	const openNewSession = async (kind: "teach" | "practice", initialText?: string) => {
 		haptic.tap();
 		const clean = initialText?.trim();
-		setDrawerOpen(false);
+		if (drawerOpen) closeDrawer();
 		setDraftKind(kind);
 		if (!clean) {
 			setActiveChatId(null);
@@ -331,24 +361,69 @@ function MobileAppShell() {
 							? "Settings"
 							: "LearnHarness";
 
-	// Subtle left-edge swipe gesture: pops sub-screen back, or opens Sessions drawer on tabs
+	// 1:1 left-edge swipe-in gesture to open drawer (or back in Settings), plus swipe-left to close drawer
 	// Must stay ABOVE early returns so hook order is always identical.
 	const popRouteRef = useRef(popRoute);
 	popRouteRef.current = popRoute;
 	const routeRef = useRef(route);
 	routeRef.current = route;
+	const drawerOpenRef = useRef(drawerOpen);
+	drawerOpenRef.current = drawerOpen;
+	const openDrawerRef = useRef(openDrawer);
+	openDrawerRef.current = openDrawer;
+	const closeDrawerRef = useRef(closeDrawer);
+	closeDrawerRef.current = closeDrawer;
+
 	const edgePan = useRef(
 		PanResponder.create({
 			onMoveShouldSetPanResponder: (evt, g) =>
-				evt.nativeEvent.pageX < 28 && g.dx > 20 && Math.abs(g.dy) < 35,
+				!drawerOpenRef.current &&
+				evt.nativeEvent.pageX < 36 &&
+				g.dx > 12 &&
+				Math.abs(g.dy) < 35,
+			onPanResponderGrant: () => {
+				if (routeRef.current !== "settings") {
+					setDrawerOpen(true);
+				}
+			},
+			onPanResponderMove: (_, g) => {
+				if (routeRef.current !== "settings") {
+					const x = Math.min(0, Math.max(-DRAWER_WIDTH, -DRAWER_WIDTH + g.dx));
+					drawerX.setValue(x);
+				}
+			},
 			onPanResponderRelease: (_, g) => {
-				if (g.dx > 60) {
-					haptic.tap();
-					if (routeRef.current === "chat" || routeRef.current === "settings") {
+				if (routeRef.current === "settings") {
+					if (g.dx > 60) {
+						haptic.tap();
 						popRouteRef.current();
-					} else {
-						setDrawerOpen(true);
 					}
+					return;
+				}
+				if (g.dx > 75 || g.vx > 0.45) {
+					haptic.tap();
+					openDrawerRef.current();
+				} else {
+					closeDrawerRef.current();
+				}
+			},
+		}),
+	).current;
+
+	const drawerClosePan = useRef(
+		PanResponder.create({
+			onMoveShouldSetPanResponder: (_, g) =>
+				drawerOpenRef.current && g.dx < -12 && Math.abs(g.dy) < 40,
+			onPanResponderMove: (_, g) => {
+				const x = Math.min(0, Math.max(-DRAWER_WIDTH, g.dx));
+				drawerX.setValue(x);
+			},
+			onPanResponderRelease: (_, g) => {
+				if (g.dx < -65 || g.vx < -0.45) {
+					haptic.tap();
+					closeDrawerRef.current();
+				} else {
+					openDrawerRef.current();
 				}
 			},
 		}),
@@ -386,7 +461,7 @@ function MobileAppShell() {
 							<X color={theme.text} size={20} />
 						</Pressable>
 					) : (
-						<Pressable onPress={() => setDrawerOpen(true)} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Sessions drawer">
+						<Pressable onPress={openDrawer} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Sessions drawer">
 							<PanelLeftOpen color={theme.text} size={20} />
 						</Pressable>
 					)}
@@ -410,7 +485,7 @@ function MobileAppShell() {
 						onCreated={(newId) => setActiveChatId(newId)}
 						onTitleChange={() => void refreshAll()}
 						onOpenSettings={() => pushRoute("settings")}
-						onOpenDrawer={() => setDrawerOpen(true)}
+						onOpenDrawer={openDrawer}
 						onOpenGraph={() => setGraphSheetOpen(true)}
 						onNewChat={() => void openNewSession("teach")}
 						onDeleted={() => {
@@ -506,7 +581,7 @@ function MobileAppShell() {
 							<View style={[styles.sectionHeader, { borderBottomColor: theme.hairline }]}>
 								<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>RECENT</Text>
 								{chats.length > 6 && (
-									<Pressable onPress={() => setDrawerOpen(true)}>
+									<Pressable onPress={openDrawer}>
 										<Text style={[TYPE.monoMeta, { color: theme.textMuted }]}>ALL ({chats.length})</Text>
 									</Pressable>
 								)}
@@ -603,17 +678,34 @@ function MobileAppShell() {
 				</SafeAreaView>
 			</Modal>
 
-			{/* Session History Drawer */}
-			<Modal visible={drawerOpen} transparent animationType="fade" onRequestClose={() => setDrawerOpen(false)}>
-				<Pressable style={styles.drawerBackdrop} onPress={() => setDrawerOpen(false)}>
-					<View style={[styles.drawer, { backgroundColor: theme.background, borderRightColor: theme.border }]} onStartShouldSetResponder={() => true}>
+			{/* 1:1 Swipe-In / Swipe-Out Session History Drawer */}
+			{drawerOpen && (
+				<View style={StyleSheet.absoluteFill} pointerEvents="box-none" {...drawerClosePan.panHandlers}>
+					<Animated.View
+						style={[
+							styles.drawerBackdrop,
+							{ opacity: drawerBackdropOpacity },
+						]}
+					>
+						<Pressable style={StyleSheet.absoluteFill} onPress={closeDrawer} />
+					</Animated.View>
+					<Animated.View
+						style={[
+							styles.drawer,
+							{
+								backgroundColor: theme.background,
+								borderRightColor: theme.border,
+								transform: [{ translateX: drawerX }],
+							},
+						]}
+					>
 						<SafeAreaView style={{ flex: 1 }} edges={["top", "bottom"]}>
 							<View style={styles.drawerHeader}>
 								<View style={styles.brandRow}>
 									<LhMark size={22} primary={theme.text} muted={theme.textMuted} />
 									<Text style={[styles.brandText, { color: theme.text }]}>Sessions</Text>
 								</View>
-								<Pressable onPress={() => setDrawerOpen(false)} style={styles.iconBtn} hitSlop={8}>
+								<Pressable onPress={closeDrawer} style={styles.iconBtn} hitSlop={8}>
 									<PanelLeftClose color={theme.textMuted} size={18} />
 								</Pressable>
 							</View>
@@ -637,9 +729,10 @@ function MobileAppShell() {
 											<Pressable
 												key={c.id}
 												onPress={() => {
+													haptic.select();
 													setActiveChatId(c.id);
 													setRoute("chat");
-													setDrawerOpen(false);
+													closeDrawer();
 												}}
 												onLongPress={() => openSessionMenu(c)}
 												style={[styles.sessionRow, active && { backgroundColor: theme.surfaceAlt }]}
@@ -656,9 +749,9 @@ function MobileAppShell() {
 								)}
 							</ScrollView>
 						</SafeAreaView>
-					</View>
-				</Pressable>
-			</Modal>
+					</Animated.View>
+				</View>
+			)}
 		</SafeAreaView>
 	);
 }
@@ -700,8 +793,8 @@ const styles = StyleSheet.create({
 	tabBar: { flexDirection: "row", borderTopWidth: 1, paddingVertical: 8 },
 	tabItem: { flex: 1, alignItems: "center", gap: 3 },
 	tabLabel: { fontFamily: FONT.mono, fontSize: 10, fontWeight: "500" },
-	drawerBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.52)", flexDirection: "row" },
-	drawer: { width: 280, maxWidth: "82%", height: "100%", borderRightWidth: 1 },
+	drawerBackdrop: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.52)" },
+	drawer: { position: "absolute", top: 0, bottom: 0, left: 0, width: 284, borderRightWidth: 1 },
 	drawerHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 14, paddingVertical: 12 },
 	brandRow: { flexDirection: "row", alignItems: "center", gap: 8 },
 	brandText: { fontSize: 16, fontWeight: "600" },

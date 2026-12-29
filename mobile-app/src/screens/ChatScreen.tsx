@@ -16,7 +16,7 @@ import {
 } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
-import { File as ExpoFile } from "expo-file-system";
+import * as FileSystemLegacy from "expo-file-system/legacy";
 import { AudioModule, RecordingPresets, useAudioRecorder } from "expo-audio";
 import {
 	ActivityIndicator,
@@ -260,7 +260,7 @@ const MessageRow = React.memo(function MessageRow({
 	if (item.role === "user") {
 		return (
 			<View style={[styles.userBubble, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
-				<Text style={[styles.userText, { color: theme.text }]}>{item.text}</Text>
+				<MarkdownText content={item.text} />
 				{item.thinking ? (
 					<Text style={[styles.userThinking, { color: theme.textMuted }]}>
 						Thinking: {item.thinking}
@@ -459,8 +459,25 @@ export function ChatScreen({
 							});
 							const asset = res.assets?.[0];
 							if (res.canceled || !asset) return;
-							const f = new ExpoFile(asset.uri);
-							const b64 = await f.base64();
+							let b64 = "";
+							try {
+								b64 = await FileSystemLegacy.readAsStringAsync(asset.uri, {
+									encoding: FileSystemLegacy.EncodingType.Base64,
+								});
+							} catch {
+								const blob = await (await fetch(asset.uri)).blob();
+								b64 = await new Promise<string>((resolve, reject) => {
+									const reader = new FileReader();
+									reader.onloadend = () => {
+										const dataUrl = typeof reader.result === "string" ? reader.result : "";
+										const comma = dataUrl.indexOf(",");
+										resolve(comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl);
+									};
+									reader.onerror = () => reject(new Error("Could not read PDF bytes"));
+									reader.readAsDataURL(blob);
+								});
+							}
+							if (!b64) throw new Error("Empty PDF file");
 							setPdf({ name: asset.name || "document.pdf", base64: b64 });
 							dialog.toast(`Attached ${asset.name || "PDF"}`, "success");
 						} catch (err) {
