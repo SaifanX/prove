@@ -1311,6 +1311,10 @@ export function ChatScreen({
 					keyExtractor={(m) => m.id}
 					renderItem={renderItem}
 					contentContainerStyle={styles.list}
+					initialNumToRender={12}
+					maxToRenderPerBatch={6}
+					windowSize={9}
+					removeClippedSubviews={Platform.OS === "android"}
 					onLayout={handleListLayout}
 					onContentSizeChange={(_w, h) => {
 						contentHeightRef.current = h;

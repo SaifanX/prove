@@ -10,19 +10,34 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 
+const jsonlCache = new Map<string, { mtimeMs: number; size: number; rows: unknown[] }>();
+
 /** Append one record as a single line (creates the folder on first write). */
 export function appendJsonlLine<T>(file: string, record: T): void {
+	jsonlCache.delete(file);
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	fs.appendFileSync(file, `${JSON.stringify(record)}\n`, "utf-8");
 }
 
 /** Every parseable line, in file order; a missing file reads as empty. */
 export function readJsonlLines(file: string): unknown[] {
+	let st: fs.Stats;
+	try {
+		st = fs.statSync(file);
+	} catch {
+		jsonlCache.delete(file);
+		return []; // no ledger yet — nothing has ever been emitted
+	}
+	const cached = jsonlCache.get(file);
+	if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+		return cached.rows.slice();
+	}
 	let raw: string;
 	try {
 		raw = fs.readFileSync(file, "utf-8");
 	} catch {
-		return []; // no ledger yet — nothing has ever been emitted
+		jsonlCache.delete(file);
+		return [];
 	}
 	const out: unknown[] = [];
 	for (const line of raw.split("\n")) {
@@ -34,7 +49,8 @@ export function readJsonlLines(file: string): unknown[] {
 			// Corrupt line: skip rather than fail the whole read.
 		}
 	}
-	return out;
+	jsonlCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, rows: out });
+	return out.slice();
 }
 
 /** Atomic full-content replacement (atomic-write.ts: a crash mid-write
@@ -42,6 +58,7 @@ export function readJsonlLines(file: string): unknown[] {
  *  empty file — a purged ledger reads as "nothing yet". The reader must
  *  see exactly what appendJsonlLine would have written. */
 export function writeJsonlAtomic(file: string, records: readonly unknown[]): void {
+	jsonlCache.delete(file);
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	const body = records.map((record) => JSON.stringify(record)).join("\n") + (records.length > 0 ? "\n" : "");
 	writeFileAtomicSync(file, body);

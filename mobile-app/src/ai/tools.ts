@@ -3,6 +3,7 @@ import {
 	getDb,
 	getMeta,
 	getStudyActivityDates,
+	listChats,
 	listFlashcards,
 	listGraphChains,
 	listGraphNodes,
@@ -124,9 +125,10 @@ function localDayKey(d: Date): string {
 
 async function buildStudyProfileContext(): Promise<string> {
 	try {
-		const [cards, nodes, cal, activityDates, restRaw] = await Promise.all([
+		const [cards, nodes, chats, cal, activityDates, restRaw] = await Promise.all([
 			listFlashcards(),
 			listGraphNodes(),
+			listChats(),
 			getCalibrationStats(),
 			getStudyActivityDates(),
 			getMeta("rest_days"),
@@ -137,6 +139,10 @@ async function buildStudyProfileContext(): Promise<string> {
 			.filter((c) => c.lapses > 0 || c.ease < 2.2)
 			.sort((a, b) => b.lapses - a.lapses || a.ease - b.ease)
 			.slice(0, 3);
+		const recentSessions = chats
+			.slice(0, 5)
+			.map((c) => `${c.title} (${c.kind})`)
+			.join(", ");
 
 		const todayKey = localDayKey(new Date());
 		let todayActions = 0;
@@ -169,6 +175,14 @@ async function buildStudyProfileContext(): Promise<string> {
 			`Study streak: ${streak} day${streak === 1 ? "" : "s"} · Today's study actions: ${todayActions}`,
 			`Knowledge graph: ${nodes.length} saved concepts · Flashcards: ${cards.length} total, ${dueCards.length} due now`,
 		];
+		if (recentSessions) {
+			lines.push(`Recent sessions: ${recentSessions}`);
+		}
+		if (dueCards.length > 0) {
+			lines.push(
+				`Due flashcards preview: ${dueCards.slice(0, 4).map((c) => `[${c.deck}] "${c.front.slice(0, 56)}"`).join("; ")}`,
+			);
+		}
 		if (cal.total > 0) {
 			const acc = Math.round((cal.correct / cal.total) * 100);
 			const hi = cal.highConfTotal > 0 ? Math.round((cal.highConfCorrect / cal.highConfTotal) * 100) : null;
@@ -186,7 +200,7 @@ async function buildStudyProfileContext(): Promise<string> {
 }
 
 function shouldRunWebSearch(userText: string): boolean {
-	return /\b(search|look up|latest|current|news|today|2025|2026|2027|recent|price|who is|verify|source|http:\/\/|https:\/\/)\b/i.test(userText);
+	return /\b(search|look up|latest|current|news|today|2025|2026|2027|recent|price|who is|verify|source|weather|release|version|docs|schedule|deadline|http:\/\/|https:\/\/)\b/i.test(userText);
 }
 
 /** Live web search via Tavily Search API (matches desktop research capability). */

@@ -22,6 +22,11 @@ import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts"
 import { phaseAt3Lh } from "../core/phases.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 
+const summaryCache = new Map<string, { mtimeMs: number; size: number; summary: ChatSummary }>();
+
+function invalidateChatCache(file: string): void {
+	summaryCache.delete(file);
+}
 function chatFile(id: string): string {
 	if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error(`Invalid chat id: ${id}`);
 	return path.join(/* turbopackIgnore: true */ PATHS.chats, `${id}.json`);
@@ -118,7 +123,9 @@ function writeChat(record: StoredChatWithSideResume, mutation: "transcript" | "m
 	try {
 		wire = JSON.stringify(saved, null, "\t");
 		writeFileAtomicSync(file, wire, { allowInPlaceFallback: !requireAtomic });
+		invalidateChatCache(file);
 	} catch (error) {
+		invalidateChatCache(file);
 		// The Windows fallback can fail after truncating the destination.
 		invalidateChatObservers(observers);
 		throw error;
@@ -258,6 +265,14 @@ function listChats(projectMessages?: (record: StoredChatRecord) => readonly LhMe
 				// Neither reading one record nor projecting its messages may
 				// blank the whole sidebar.
 				try {
+					const file = chatFile(id);
+					if (!projectMessages) {
+						const st = fs.statSync(/* turbopackIgnore: true */ file);
+						const cached = summaryCache.get(file);
+						if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+							return cached.summary;
+						}
+					}
 					const record = getChat(id);
 					if (!record) return null;
 					if (typeof record.updatedAt !== "string") {
@@ -266,7 +281,7 @@ function listChats(projectMessages?: (record: StoredChatRecord) => readonly LhMe
 					}
 					const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, sessionKindBinding: _sessionKindBinding, antigravityResume: _antigravityResume, hasRecord: _hasRecord, ...summary } = record as StoredChatRecord & { hasRecord?: unknown };
 					const projected = projectMessages?.(record) ?? messages;
-					return {
+					const result: ChatSummary = {
 						// turns and extractions stay out of the list payload (list =
 						// summaries; usage aggregates ride the full record, the picker
 						// never needs them).
@@ -289,6 +304,13 @@ function listChats(projectMessages?: (record: StoredChatRecord) => readonly LhMe
 						// have no problem tool.
 						pendingProblem: activeProblemOf(projected) !== null,
 					};
+					if (!projectMessages) {
+						try {
+							const st = fs.statSync(/* turbopackIgnore: true */ file);
+							summaryCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, summary: result });
+						} catch { /* ignore */ }
+					}
+					return result;
 				} catch (err) {
 					console.error(`[chat ${id}] summary read or projection failed:`, err);
 					return null;
@@ -418,6 +440,7 @@ function renameChat(id: string, title: string): StoredChatRecord {
 function deleteChat(id: string): boolean {
 	try {
 		const file = chatFile(id);
+		invalidateChatCache(file);
 		fs.unlinkSync(file);
 		invalidateChatObservers(writeObservers.byFile.get(file));
 		removeLeftoverTemps(file);

@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from "react";
-import { PanResponder, Pressable, StyleSheet, Text, View } from "react-native";
+import { Animated, PanResponder, Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, G, Line, Text as SvgText } from "react-native-svg";
 import { Minus, Plus, RotateCcw } from "lucide-react-native";
 import { useTheme } from "../theme/themes";
@@ -29,9 +29,11 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 	viewRef.current = view;
 
 	const panStart = useRef({ x: 0, y: 0 });
+	const panDelta = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
 	const pinchStart = useRef<{ dist: number; zoom: number } | null>(null);
+	const pinchRafRef = useRef<number | null>(null);
 
-	// Created ONCE — never recreated on every drag pixel!
+	// Created ONCE — 1-finger pan drives Animated.View natively with zero JS SVG re-renders until release!
 	const panResponder = useRef(
 		PanResponder.create({
 			onStartShouldSetPanResponder: () => false,
@@ -39,6 +41,7 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 				evt.nativeEvent.touches.length >= 2 || Math.abs(g.dx) > 5 || Math.abs(g.dy) > 5,
 			onPanResponderGrant: (evt) => {
 				panStart.current = { x: viewRef.current.x, y: viewRef.current.y };
+				panDelta.setValue({ x: 0, y: 0 });
 				const touches = evt.nativeEvent.touches;
 				if (touches.length >= 2) {
 					const dx = touches[0]!.pageX - touches[1]!.pageX;
@@ -59,19 +62,32 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 						return;
 					}
 					const nextZoom = Math.min(3.5, Math.max(0.4, (pinchStart.current.zoom * dist) / pinchStart.current.dist));
-					setView((prev) => ({ ...prev, zoom: nextZoom }));
+					if (pinchRafRef.current === null) {
+						pinchRafRef.current = requestAnimationFrame(() => {
+							pinchRafRef.current = null;
+							setView((prev) => ({ ...prev, zoom: nextZoom }));
+						});
+					}
 					return;
 				}
 				pinchStart.current = null;
-				const z = viewRef.current.zoom;
-				setView((prev) => ({
-					...prev,
-					x: panStart.current.x + g.dx / z,
-					y: panStart.current.y + g.dy / z,
-				}));
+				panDelta.setValue({ x: g.dx, y: g.dy });
 			},
-			onPanResponderRelease: () => {
+			onPanResponderRelease: (_evt, g) => {
 				pinchStart.current = null;
+				const z = viewRef.current.zoom;
+				if (Math.abs(g.dx) > 2 || Math.abs(g.dy) > 2) {
+					setView((prev) => ({
+						...prev,
+						x: panStart.current.x + g.dx / z,
+						y: panStart.current.y + g.dy / z,
+					}));
+				}
+				panDelta.setValue({ x: 0, y: 0 });
+			},
+			onPanResponderTerminate: () => {
+				pinchStart.current = null;
+				panDelta.setValue({ x: 0, y: 0 });
 			},
 		}),
 	).current;
@@ -155,7 +171,8 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 
 	return (
 		<View style={[styles.wrap, height === "100%" ? { flex: 1 } : { height }]} {...panResponder.panHandlers}>
-			<Svg width="100%" height="100%" viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}>
+			<Animated.View style={[StyleSheet.absoluteFill, { transform: panDelta.getTranslateTransform() }]}>
+				<Svg width="100%" height="100%" viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}>
 				<G>
 					{chains.map((chain) => {
 						const to = coords.get(chain.conclusion);
@@ -202,7 +219,8 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 						);
 					})}
 				</G>
-			</Svg>
+				</Svg>
+			</Animated.View>
 
 			<View style={[styles.controls, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
 				<Pressable onPress={() => setView((v) => ({ ...v, zoom: Math.min(3.5, v.zoom * 1.3) }))} style={styles.ctrlBtn} hitSlop={6}>

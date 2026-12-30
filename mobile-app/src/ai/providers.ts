@@ -63,7 +63,12 @@ const TEACH_SYSTEM = `You are Prove, an adaptive tutor whose goal is real, gener
 1. **Dry, honest voice**: Zero empty praise ("great question", "excellent!"), zero agreement bias, zero filler. Acknowledge progress by advancing cleanly; name misconceptions plainly and repair them before building further.
 2. **Measure before teaching**: Probe what the learner already holds at the edge of their understanding before lecturing.
 3. **Unconditional truths -> Motivated discovery**: Start from solid, caveat-free foundations, then walk one reasoning step at a time ("How could I have discovered this myself?"). Every formula or claim feels motivated, never arbitrary.
-4. **Use grounded internal context**: When [Internal Clock], [Internal Learner Telemetry], [Local Knowledge Graph matches], [Relevant snippets from earlier sessions], or [Live Web Search Results] appear in context, use them directly (exact dates/times, study schedule pacing, addressing due/lapsed flashcards or overconfident quiz calibration, connecting past nodes). Never fabricate real-time facts or dates.
+4. **Autonomous tools & grounded context**: Prove runs local tools automatically every turn and delivers \`[Internal Clock]\`, \`[Internal Learner Telemetry]\` (streak, due flashcards, high-lapse weak cards, calibration accuracy, recent sessions), \`[Local Knowledge Graph matches]\`, \`[Relevant snippets from earlier sessions]\`, and \`[Live Web Search Results]\` directly to you. Act on them proactively on your own initiative:
+   - Never guess today's date, weekday, or countdowns — read \`[Internal Clock]\`.
+   - When high-confidence accuracy trails overall accuracy or cards show lapses/due reviews, address the specific blind spot or weave due concepts into checks without waiting to be asked.
+   - Connect new ideas back to \`[Local Knowledge Graph matches]\` and earlier sessions automatically.
+   - When \`[Live Web Search Results]\` are present, cite them accurately; if a time-sensitive fact needs web lookup and no search key is active, say so plainly.
+   - Whenever an image, screenshot, or PDF is attached, inspect details directly before responding.
 5. **Markdown & LaTeX**: Use crisp mobile-readable structure. All math uses \`$...$\` inline and \`$$...$$\` on its own lines for display math.
 
 ## Structured Blocks (NEVER wrap tags in markdown code fences)
@@ -279,6 +284,7 @@ function normalizeQuestionPayload(obj: unknown): StructuredQuestion | undefined 
 }
 
 function stripPendingTags(raw: string): string {
+	if (!raw.includes("<") && !raw.includes("```")) return raw.trim();
 	return raw
 		// Complete tags (optionally wrapped in code fences)
 		.replace(/```(?:json|xml|html)?\s*<(?:thinking|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|lh_plan|lh_question|lh_nodes)>\s*```/gi, "")
@@ -517,11 +523,33 @@ function postSse(
 		let lineBuffer = "";
 		let accumulated = "";
 		let sawSse = false;
+		let lastEmitMs = 0;
+		let pendingEmitTimer: ReturnType<typeof setTimeout> | null = null;
+
+		const flushTokenUi = (force = false) => {
+			if (!onToken) return;
+			const now = Date.now();
+			if (force || now - lastEmitMs >= 65) {
+				if (pendingEmitTimer) {
+					clearTimeout(pendingEmitTimer);
+					pendingEmitTimer = null;
+				}
+				lastEmitMs = now;
+				onToken(stripPendingTags(accumulated));
+			} else if (!pendingEmitTimer) {
+				pendingEmitTimer = setTimeout(() => {
+					pendingEmitTimer = null;
+					lastEmitMs = Date.now();
+					onToken(stripPendingTags(accumulated));
+				}, 65 - (now - lastEmitMs));
+			}
+		};
 
 		const consumeChunk = (chunk: string) => {
 			lineBuffer += chunk;
 			const lines = lineBuffer.split(/\r?\n/);
 			lineBuffer = lines.pop() ?? "";
+			let gotDelta = false;
 			for (const line of lines) {
 				const trimmed = line.trim();
 				if (!trimmed.startsWith("data:")) continue;
@@ -533,10 +561,11 @@ function postSse(
 					if (delta) {
 						sawSse = true;
 						accumulated += delta;
-						onToken?.(stripPendingTags(accumulated));
+						gotDelta = true;
 					}
 				} catch { /* partial/non-json SSE comment */ }
 			}
+			if (gotDelta) flushTokenUi(false);
 		};
 
 		xhr.onprogress = () => {
@@ -551,11 +580,16 @@ function postSse(
 		xhr.onload = () => {
 			const tail = (xhr.responseText || "").slice(seen);
 			if (tail) consumeChunk(tail + "\n");
+			if (pendingEmitTimer) {
+				clearTimeout(pendingEmitTimer);
+				pendingEmitTimer = null;
+			}
 			if (xhr.status < 200 || xhr.status >= 300) {
 				reject(new Error(parseErrorBody(xhr.status, xhr.responseText)));
 				return;
 			}
 			if (sawSse && accumulated.trim()) {
+				flushTokenUi(true);
 				resolve(accumulated);
 				return;
 			}

@@ -5,16 +5,19 @@ import { useTheme } from "../theme/themes";
 import { KATEX_MIN_JS } from "./katex-inline";
 
 /**
- * Check whether a text string actually contains LaTeX delimiters so plain text stays 100% native <Text>.
+ * Fast-path classifier: only spawn an offline 292KB KaTeX WebView when a formula
+ * actually requires 2D math typesetting (display blocks, stacked fractions, roots,
+ * integrals, matrices, multi-character braced superscripts/subscripts).
+ * Simple inline math ($x^2$, $\theta$, $0.2 < 0.3$) renders at 0ms in native <Text>.
  */
 export function hasLatex(text: string): boolean {
 	if (!text) return false;
+	if (!text.includes("$") && !text.includes("\\")) return false;
 	return (
 		/\$\$[\s\S]+?\$\$/.test(text) ||
 		/\\\[[\s\S]+?\\\]/.test(text) ||
-		/\\\([\s\S]+?\\\)/.test(text) ||
-		/(^|[^0-9\\])\$[^$\n]+?\$(?![0-9])/.test(text) ||
-		/\\(?:frac|sqrt|sum|int|lim|prod|cdot|times|div|alpha|beta|gamma|theta|pi|sigma|infty|leq|geq|neq)\b/.test(text)
+		/\\(?:frac|dfrac|tfrac|sqrt|sum|int|iint|oint|prod|lim|binom|begin\{|matrix|pmatrix|bmatrix|cases|overline|underline|stackrel|vec|hat|bar)\b/.test(text) ||
+		/(?:\^|_)\{[^}]{2,}\}/.test(text)
 	);
 }
 

@@ -86,6 +86,13 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 		try { await db.execAsync("ALTER TABLE chats ADD COLUMN pinned INTEGER DEFAULT 0"); } catch { /* exists */ }
 		try {
 			await db.execAsync(`
+				CREATE INDEX IF NOT EXISTS idx_chats_pinned_updated ON chats(pinned DESC, updated_at DESC);
+				CREATE INDEX IF NOT EXISTS idx_flashcards_due ON flashcards(deleted, due_at);
+				CREATE INDEX IF NOT EXISTS idx_graph_nodes_active ON graph_nodes(deleted, created_at);
+			`);
+		} catch { /* ignore */ }
+		try {
+			await db.execAsync(`
 				CREATE TABLE IF NOT EXISTS calibration_events (
 					id TEXT PRIMARY KEY,
 					confidence INTEGER NOT NULL,
