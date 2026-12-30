@@ -369,6 +369,17 @@ function writeSyncedFlashcards(cards: SyncFlashcard[]): void {
 	writeFileAtomicSync(MOBILE_FLASHCARDS_FILE(), JSON.stringify(cards, null, 2) + "\n");
 }
 
+/** Lightweight read-only summary of synced mobile flashcards for Desktop Home. */
+export function readStudySummary(): { totalFlashcards: number; dueFlashcards: number } {
+	const now = Date.now();
+	const active = readSyncedFlashcards().filter((c) => !c.deleted);
+	const dueFlashcards = active.filter((c) => {
+		const ts = Date.parse(c.dueAt);
+		return Number.isNaN(ts) || ts <= now;
+	}).length;
+	return { totalFlashcards: active.length, dueFlashcards };
+}
+
 function toSyncNode(node: GraphNode): SyncGraphNode {
 	return {
 		id: node.id,

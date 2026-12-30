@@ -1,9 +1,12 @@
 import React, { useCallback, useMemo } from "react";
-import { Linking, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import * as Clipboard from "expo-clipboard";
 import { Copy } from "lucide-react-native";
+import { haptic } from "../lib/haptics";
 import { useTheme } from "../theme/themes";
 import { useDialog } from "./DialogProvider";
 import { hasLatex, KatexWebBlock } from "./KatexWebBlock";
+import { MermaidBlock } from "./MermaidBlock";
 
 const SUPERSCRIPTS: Record<string, string> = {
 	"0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
@@ -119,11 +122,14 @@ function formatLatex(input: string): string {
 		.trim();
 }
 
+type CalloutTone = "IMPORTANT" | "NOTE" | "TIP" | "WARNING" | "CAUTION";
+
 type Block =
 	| { kind: "code"; lang: string; body: string }
 	| { kind: "math"; body: string }
 	| { kind: "hr" }
 	| { kind: "table"; headers: string[]; rows: string[][] }
+	| { kind: "callout"; tone: CalloutTone; body: string }
 	| { kind: "quote"; text: string }
 	| { kind: "heading"; level: 1 | 2 | 3; text: string }
 	| { kind: "ul"; text: string; indent: number }
@@ -196,8 +202,24 @@ function parseBlocks(content: string): Block[] {
 				if (trimmed.startsWith("### ")) blocks.push({ kind: "heading", level: 3, text: trimmed.slice(4) });
 				else if (trimmed.startsWith("## ")) blocks.push({ kind: "heading", level: 2, text: trimmed.slice(3) });
 				else if (trimmed.startsWith("# ")) blocks.push({ kind: "heading", level: 1, text: trimmed.slice(2) });
-				else if (/^>\s?/.test(trimmed)) blocks.push({ kind: "quote", text: trimmed.replace(/^>\s?/, "") });
-				else if (/^[-*•]\s+/.test(trimmed)) blocks.push({ kind: "ul", text: trimmed.replace(/^[-*•]\s+/, ""), indent });
+				else if (/^>\s?/.test(trimmed)) {
+					const qLines: string[] = [trimmed.replace(/^>\s?/, "")];
+					while (i + 1 < lines.length && /^>\s?/.test((lines[i + 1] ?? "").trim())) {
+						i++;
+						qLines.push((lines[i] ?? "").trim().replace(/^>\s?/, ""));
+					}
+					const firstLine = qLines[0] ?? "";
+					const calloutMatch = /^\[!(IMPORTANT|NOTE|TIP|WARNING|CAUTION)\]\s*(.*)$/i.exec(firstLine);
+					if (calloutMatch) {
+						const tone = calloutMatch[1]!.toUpperCase() as CalloutTone;
+						const rest = [calloutMatch[2], ...qLines.slice(1)].filter(Boolean).join("\n").trim();
+						blocks.push({ kind: "callout", tone, body: rest });
+					} else {
+						blocks.push({ kind: "quote", text: qLines.join(" ") });
+					}
+					i++;
+					continue;
+				} else if (/^[-*•]\s+/.test(trimmed)) blocks.push({ kind: "ul", text: trimmed.replace(/^[-*•]\s+/, ""), indent });
 				else {
 					const ol = /^(\d+\.)\s+(.*)$/.exec(trimmed);
 					if (ol) blocks.push({ kind: "ol", marker: ol[1]!, text: ol[2]!, indent });
@@ -317,9 +339,11 @@ export const MarkdownText = React.memo(function MarkdownText({
 
 	const copyBlock = useCallback(async (text: string) => {
 		try {
-			await Share.share({ message: text });
+			await Clipboard.setStringAsync(text);
+			haptic.tap();
+			dialog.toast("Copied to clipboard", "success");
 		} catch {
-			dialog.toast("Could not share block", "error");
+			dialog.toast("Could not copy", "error");
 		}
 	}, [dialog]);
 
@@ -343,6 +367,9 @@ export const MarkdownText = React.memo(function MarkdownText({
 					return <View key={i} style={[styles.hr, { backgroundColor: theme.hairline }]} />;
 				}
 				if (b.kind === "code") {
+					if (b.lang.toLowerCase() === "mermaid") {
+						return <MermaidBlock key={i} code={b.body} />;
+					}
 					return (
 						<View key={i} style={[styles.box, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
 							<View style={[styles.boxHeader, { borderBottomColor: theme.hairline }]}>
@@ -396,6 +423,28 @@ export const MarkdownText = React.memo(function MarkdownText({
 								))}
 							</View>
 						</ScrollView>
+					);
+				}
+				if (b.kind === "callout") {
+					const toneColor =
+						b.tone === "WARNING" || b.tone === "CAUTION"
+							? theme.warning
+							: b.tone === "TIP"
+								? theme.success
+								: theme.accent;
+					return (
+						<View key={i} style={[styles.callout, { borderColor: toneColor, backgroundColor: theme.surface }]}>
+							<Text style={[styles.calloutTitle, { color: toneColor }]}>{b.tone}</Text>
+							{b.body ? (
+								hasLatex(b.body) ? (
+									<KatexWebBlock content={b.body} fontSize={14} />
+								) : (
+									<Text selectable style={[styles.body, { color: theme.text }]}>
+										{renderInline(b.body, theme)}
+									</Text>
+								)
+							) : null}
+						</View>
 					);
 				}
 				if (b.kind === "quote") {
@@ -465,6 +514,8 @@ const styles = StyleSheet.create({
 	listRow: { flexDirection: "row", gap: 8 },
 	marker: { fontSize: 14, lineHeight: 23, minWidth: 16 },
 	quote: { borderLeftWidth: 3, borderRadius: 4, paddingHorizontal: 12, paddingVertical: 8 },
+	callout: { borderLeftWidth: 3, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, gap: 4 },
+	calloutTitle: { fontSize: 10, fontWeight: "700", letterSpacing: 1.1 },
 	inlineCode: { fontFamily: "monospace", fontSize: 13 },
 	box: { borderWidth: 1, borderRadius: 10, overflow: "hidden" },
 	boxHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1 },

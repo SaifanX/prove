@@ -34,6 +34,7 @@ export async function POST() {
 					role: m.role,
 					text: m.text,
 					...(m.questionJson !== undefined ? { questionJson: m.questionJson } : {}),
+					...(m.answerJson !== undefined ? { answerJson: m.answerJson } : {}),
 					...(m.planJson !== undefined ? { planJson: m.planJson } : {}),
 					...(m.thinking !== undefined ? { thinking: m.thinking } : {}),
 					...(m.confidence !== undefined ? { confidence: m.confidence } : {}),

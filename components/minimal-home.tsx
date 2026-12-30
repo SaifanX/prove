@@ -35,12 +35,16 @@ export function KnowledgeSummary({
 	teachSessions,
 	practiceSessions,
 	importedNotes,
+	syncedFlashcards = 0,
+	syncedDueFlashcards = 0,
 }: {
 	propositions: number;
 	chains: number;
 	teachSessions: number;
 	practiceSessions: number;
 	importedNotes: number;
+	syncedFlashcards?: number;
+	syncedDueFlashcards?: number;
 }) {
 	const empty =
 		propositions === 0 && chains === 0 && teachSessions === 0 && practiceSessions === 0 && importedNotes === 0;
@@ -71,6 +75,15 @@ export function KnowledgeSummary({
 			<p className="font-ui text-sm text-muted-foreground">
 				{importedNotes} {importedNotes === 1 ? "imported note" : "imported notes"}
 			</p>
+			{syncedFlashcards > 0 && (
+				<>
+					<div className="h-4" aria-hidden="true" />
+					<p className="font-ui text-sm text-muted-foreground">
+						{syncedFlashcards} {syncedFlashcards === 1 ? "synced flashcard" : "synced flashcards"}
+						{syncedDueFlashcards > 0 ? ` (${syncedDueFlashcards} due)` : ""}
+					</p>
+				</>
+			)}
 			{empty && (
 				<div className="pt-2 font-ui text-xs text-muted-foreground/70">
 					<p>Start a session to begin learning.</p>
@@ -97,6 +110,10 @@ export function MinimalHome({
 	const [snapshot, setSnapshot] = useState<GraphSnapshot | null>(null);
 	const [costs, setCosts] = useState<GraphCostSummary | null>(null);
 	const [chats, setChats] = useState<ChatSummary[]>([]);
+	const [studySummary, setStudySummary] = useState<{ totalFlashcards: number; dueFlashcards: number }>({
+		totalFlashcards: 0,
+		dueFlashcards: 0,
+	});
 	const [chainsOpen, setChainsOpen] = useState(false);
 
 	const readState = useCallback(() => {
@@ -111,6 +128,12 @@ export function MinimalHome({
 		fetch("/api/chats")
 			.then((res) => res.json() as Promise<{ chats: ChatSummary[] }>)
 			.then((body) => setChats(body.chats))
+			.catch(() => {});
+		fetch("/api/study-summary")
+			.then((res) => res.json() as Promise<{ totalFlashcards: number; dueFlashcards: number }>)
+			.then((body) => {
+				if (typeof body?.totalFlashcards === "number") setStudySummary(body);
+			})
 			.catch(() => {});
 	}, []);
 	useEffect(() => {
@@ -142,6 +165,8 @@ export function MinimalHome({
 					teachSessions={teachSessions}
 					practiceSessions={practiceSessions}
 					importedNotes={Object.keys(snapshot?.fileSources ?? {}).length}
+					syncedFlashcards={studySummary.totalFlashcards}
+					syncedDueFlashcards={studySummary.dueFlashcards}
 				/>
 			</div>
 

@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Animated, FlatList, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { Plus, Trash2, X } from "lucide-react-native";
+import { Plus, Search, Trash2, X } from "lucide-react-native";
 import { deleteFlashcard, listFlashcards, makeId, saveFlashcard } from "../db/store";
 import { scheduleCloudSync } from "../lib/convex-auth";
 import { formatInterval, isLeech, reviewFlashcard, type Rating } from "../lib/fsrs";
@@ -21,6 +21,8 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 	const [deck, setDeck] = useState("General");
 	const [front, setFront] = useState("");
 	const [back, setBack] = useState("");
+	const [searchQuery, setSearchQuery] = useState("");
+	const [deckFilter, setDeckFilter] = useState<string>("__all__");
 	const [swipeHint, setSwipeHint] = useState<"again" | "good" | "easy" | null>(null);
 	const drag = useRef(new Animated.ValueXY()).current;
 	const showBackRef = useRef(false);
@@ -38,8 +40,42 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
 
-	const dueCards = cards.filter((c) => Date.parse(c.dueAt) <= Date.now());
-	const current = dueCards[0];
+	const dueCards = useMemo(() => cards.filter((c) => Date.parse(c.dueAt) <= Date.now()), [cards]);
+	const decks = useMemo(() => {
+		const map = new Map<string, number>();
+		for (const c of cards) {
+			const d = c.deck.trim() || "General";
+			map.set(d, (map.get(d) ?? 0) + 1);
+		}
+		return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+	}, [cards]);
+
+	const filteredCards = useMemo(() => {
+		const q = searchQuery.trim().toLowerCase();
+		const now = Date.now();
+		return cards.filter((c) => {
+			if (deckFilter === "__due__" && Date.parse(c.dueAt) > now) return false;
+			if (deckFilter !== "__all__" && deckFilter !== "__due__" && (c.deck.trim() || "General") !== deckFilter) {
+				return false;
+			}
+			if (!q) return true;
+			return (
+				c.front.toLowerCase().includes(q) ||
+				c.back.toLowerCase().includes(q) ||
+				c.deck.toLowerCase().includes(q)
+			);
+		});
+	}, [cards, deckFilter, searchQuery]);
+
+	const reviewQueue = useMemo(() => {
+		const now = Date.now();
+		if (deckFilter !== "__all__" && deckFilter !== "__due__") {
+			return dueCards.filter((c) => (c.deck.trim() || "General") === deckFilter);
+		}
+		return cards.filter((c) => Date.parse(c.dueAt) <= now);
+	}, [cards, dueCards, deckFilter]);
+
+	const current = reviewQueue[0];
 
 	const rate = async (rating: Rating) => {
 		if (!current) return;
@@ -276,7 +312,7 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 				</Pressable>
 			</View>
 
-			{dueCards.length > 0 && (
+			{reviewQueue.length > 0 && (
 				<Pressable
 					style={({ pressed }) => [
 						styles.studyBtn,
@@ -293,13 +329,98 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 					}}
 				>
 					<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 14 }}>
-						{`Study ${dueCards.length} due ${dueCards.length === 1 ? "card" : "cards"}`}
+						{deckFilter !== "__all__" && deckFilter !== "__due__"
+							? `Study ${reviewQueue.length} due in ${deckFilter}`
+							: `Study ${reviewQueue.length} due ${reviewQueue.length === 1 ? "card" : "cards"}`}
 					</Text>
 				</Pressable>
 			)}
 
+			{cards.length > 0 && (
+				<View style={styles.filterSection}>
+					<View style={[styles.searchBox, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+						<Search color={theme.textMuted} size={14} />
+						<TextInput
+							value={searchQuery}
+							onChangeText={setSearchQuery}
+							placeholder="Search flashcards or decks…"
+							placeholderTextColor={theme.textMuted}
+							style={[styles.searchInput, { color: theme.text }]}
+						/>
+						{searchQuery.length > 0 && (
+							<Pressable onPress={() => setSearchQuery("")} hitSlop={8}>
+								<X color={theme.textMuted} size={14} />
+							</Pressable>
+						)}
+					</View>
+					<ScrollView
+						horizontal
+						showsHorizontalScrollIndicator={false}
+						contentContainerStyle={styles.chipRow}
+					>
+						<Pressable
+							onPress={() => {
+								haptic.select();
+								setDeckFilter("__all__");
+							}}
+							style={[
+								styles.filterChip,
+								{
+									backgroundColor: deckFilter === "__all__" ? theme.primaryBg : theme.surface,
+									borderColor: deckFilter === "__all__" ? theme.primaryBg : theme.hairline,
+								},
+							]}
+						>
+							<Text style={[styles.filterChipText, { color: deckFilter === "__all__" ? theme.primaryFg : theme.textMuted }]}>
+								{`All (${cards.length})`}
+							</Text>
+						</Pressable>
+						<Pressable
+							onPress={() => {
+								haptic.select();
+								setDeckFilter("__due__");
+							}}
+							style={[
+								styles.filterChip,
+								{
+									backgroundColor: deckFilter === "__due__" ? theme.primaryBg : theme.surface,
+									borderColor: deckFilter === "__due__" ? theme.primaryBg : theme.hairline,
+								},
+							]}
+						>
+							<Text style={[styles.filterChipText, { color: deckFilter === "__due__" ? theme.primaryFg : theme.textMuted }]}>
+								{`Due (${dueCards.length})`}
+							</Text>
+						</Pressable>
+						{decks.map(([name, count]) => {
+							const active = deckFilter === name;
+							return (
+								<Pressable
+									key={name}
+									onPress={() => {
+										haptic.select();
+										setDeckFilter(name);
+									}}
+									style={[
+										styles.filterChip,
+										{
+											backgroundColor: active ? theme.primaryBg : theme.surface,
+											borderColor: active ? theme.primaryBg : theme.hairline,
+										},
+									]}
+								>
+									<Text style={[styles.filterChipText, { color: active ? theme.primaryFg : theme.textMuted }]}>
+										{`${name} (${count})`}
+									</Text>
+								</Pressable>
+							);
+						})}
+					</ScrollView>
+				</View>
+			)}
+
 			<FlatList
-				data={cards}
+				data={filteredCards}
 				keyExtractor={(c) => c.id}
 				contentContainerStyle={styles.listContent}
 				renderItem={({ item }) => (
@@ -322,7 +443,7 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 				)}
 				ListEmptyComponent={
 					<Text style={[styles.empty, { color: theme.textMuted }]}>
-						Tap + to create your first offline flashcard.
+						{cards.length > 0 ? "No flashcards match this filter." : "Tap + to create your first offline flashcard."}
 					</Text>
 				}
 			/>
@@ -379,7 +500,13 @@ const styles = StyleSheet.create({
 	reviewHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: 16 },
 	metaLabel: { fontSize: 10, fontWeight: "600", letterSpacing: 1.1 },
 	addBtn: { width: 36, height: 36, borderRadius: 8, alignItems: "center", justifyContent: "center" },
-	studyBtn: { marginHorizontal: 14, marginBottom: 12, borderRadius: 10, borderWidth: 1, paddingVertical: 12, alignItems: "center" },
+	studyBtn: { marginHorizontal: 14, marginBottom: 10, borderRadius: 10, borderWidth: 1, paddingVertical: 12, alignItems: "center" },
+	filterSection: { gap: 8, marginBottom: 10 },
+	searchBox: { flexDirection: "row", alignItems: "center", gap: 8, marginHorizontal: 14, borderWidth: 1, borderRadius: 9, paddingHorizontal: 10, height: 38 },
+	searchInput: { flex: 1, fontSize: 13, paddingVertical: 0 },
+	chipRow: { paddingHorizontal: 14, gap: 6 },
+	filterChip: { borderWidth: 1, borderRadius: 99, paddingHorizontal: 12, paddingVertical: 6 },
+	filterChipText: { fontSize: 11, fontWeight: "600" },
 	listContent: { paddingHorizontal: 14, paddingBottom: 20, gap: 8 },
 	row: { flexDirection: "row", alignItems: "center", gap: 10, borderWidth: 1, borderRadius: 10, padding: 12 },
 	deckLabel: { fontSize: 10, fontWeight: "600", letterSpacing: 1.0 },

@@ -85,6 +85,21 @@ export interface SyncMergeResult {
 	flashcardsMerged: number;
 }
 
+export interface SideThreadMessage {
+	id: string;
+	role: "user" | "assistant";
+	text: string;
+	createdAt: string;
+}
+
+export interface SideThread {
+	id: string;
+	chatId: string;
+	anchorMessageId: string;
+	anchorExcerpt: string;
+	messages: SideThreadMessage[];
+	updatedAt: string;
+}
 export interface QuestionOptionItem {
 	label: string;
 	value: string;

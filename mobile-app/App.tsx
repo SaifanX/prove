@@ -16,6 +16,7 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import {
 	ArrowUp,
+	Check,
 	Dumbbell,
 	Flame,
 	Layers,
@@ -59,7 +60,7 @@ import {
 	listGraphNodes,
 	renameChat,
 } from "./src/db/store";
-import type { SyncChat } from "./src/types";
+import type { SyncChat, SyncGraphNode } from "./src/types";
 
 type Tab = "learn" | "graph" | "cards" | "study";
 type Route = Tab | "chat" | "settings";
@@ -147,6 +148,10 @@ function MobileAppShell() {
 	const [draftKind, setDraftKind] = useState<"teach" | "practice">("teach");
 	const [query, setQuery] = useState("");
 	const [homePrompt, setHomePrompt] = useState("");
+	const [practicePickerOpen, setPracticePickerOpen] = useState(false);
+	const [practiceNodes, setPracticeNodes] = useState<SyncGraphNode[]>([]);
+	const [practiceSelectedIds, setPracticeSelectedIds] = useState<string[]>([]);
+	const [practiceSearch, setPracticeSearch] = useState("");
 	const didAutoSyncRef = useRef(false);
 
 	const refreshAll = useCallback(async () => {
@@ -260,6 +265,10 @@ function MobileAppShell() {
 				setGraphSheetOpen(false);
 				return true;
 			}
+			if (practicePickerOpen) {
+				setPracticePickerOpen(false);
+				return true;
+			}
 			if (drawerOpen) {
 				closeDrawer();
 				return true;
@@ -267,7 +276,7 @@ function MobileAppShell() {
 			return popRoute();
 		});
 		return () => sub.remove();
-	}, [graphSheetOpen, drawerOpen, closeDrawer, popRoute]);
+	}, [graphSheetOpen, practicePickerOpen, drawerOpen, closeDrawer, popRoute]);
 
 	const goTab = (tab: Tab) => {
 		haptic.select();
@@ -292,6 +301,35 @@ function MobileAppShell() {
 		setHomePrompt("");
 		setActiveChatId(created.id);
 		pushRoute("chat");
+	};
+
+	const startPracticeFlow = async () => {
+		haptic.tap();
+		const nodes = await listGraphNodes();
+		if (nodes.length === 0) {
+			await openNewSession("practice");
+			return;
+		}
+		setPracticeNodes(nodes);
+		setPracticeSelectedIds([]);
+		setPracticeSearch("");
+		setPracticePickerOpen(true);
+	};
+
+	const togglePracticeNode = (id: string) => {
+		haptic.select();
+		setPracticeSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+	};
+
+	const confirmPracticePicker = async () => {
+		const picked = practiceNodes.filter((n) => practiceSelectedIds.includes(n.id));
+		setPracticePickerOpen(false);
+		if (picked.length === 0) {
+			await openNewSession("practice");
+			return;
+		}
+		const summaryLines = picked.map((n) => `- **${n.name}**: ${n.statement}`).join("\n");
+		await openNewSession("practice", `Practice these concepts from my knowledge graph:\n${summaryLines}`);
 	};
 
 	const openSessionMenu = (chat: SyncChat) => {
@@ -568,7 +606,7 @@ function MobileAppShell() {
 										</Text>
 									</Pressable>
 									<Pressable
-										onPress={() => void openNewSession("practice")}
+										onPress={() => void startPracticeFlow()}
 										style={[styles.secondaryAction, { borderColor: theme.border }]}
 									>
 										<Dumbbell color={theme.textMuted} size={14} />
@@ -676,6 +714,110 @@ function MobileAppShell() {
 					</View>
 					<GraphScreen onGraphChange={() => void refreshAll()} />
 				</SafeAreaView>
+			</Modal>
+
+			{/* Practice Propositions Picker Modal */}
+			<Modal visible={practicePickerOpen} transparent animationType="fade" onRequestClose={() => setPracticePickerOpen(false)}>
+				<Pressable style={styles.pickerOverlay} onPress={() => setPracticePickerOpen(false)}>
+					<Pressable
+						style={[styles.pickerCard, { backgroundColor: theme.surface, borderColor: theme.border }]}
+						onPress={(e) => e.stopPropagation()}
+					>
+						<View style={styles.pickerHeader}>
+							<View style={{ flex: 1 }}>
+								<Text style={[styles.pickerTitle, { color: theme.text }]}>Choose concepts to practice</Text>
+								<Text style={[TYPE.monoMeta, { color: theme.textMuted }]}>
+									{practiceSelectedIds.length > 0
+										? `${practiceSelectedIds.length} selected`
+										: `${practiceNodes.length} propositions in graph`}
+								</Text>
+							</View>
+							<Pressable onPress={() => setPracticePickerOpen(false)} style={styles.iconBtn} hitSlop={8}>
+								<X color={theme.textMuted} size={18} />
+							</Pressable>
+						</View>
+						<View style={[styles.pickerSearchBox, { backgroundColor: theme.background, borderColor: theme.hairline }]}>
+							<Search color={theme.textMuted} size={14} />
+							<TextInput
+								value={practiceSearch}
+								onChangeText={setPracticeSearch}
+								placeholder="Filter propositions…"
+								placeholderTextColor={theme.textMuted}
+								style={[styles.searchInput, { color: theme.text }]}
+							/>
+							{practiceSearch.length > 0 && (
+								<Pressable onPress={() => setPracticeSearch("")} hitSlop={8}>
+									<X color={theme.textMuted} size={14} />
+								</Pressable>
+							)}
+						</View>
+						<ScrollView style={styles.pickerList} contentContainerStyle={{ gap: 6 }}>
+							{practiceNodes
+								.filter((n) => {
+									const q = practiceSearch.trim().toLowerCase();
+									if (!q) return true;
+									return n.name.toLowerCase().includes(q) || n.statement.toLowerCase().includes(q);
+								})
+								.map((n) => {
+									const checked = practiceSelectedIds.includes(n.id);
+									return (
+										<Pressable
+											key={n.id}
+											onPress={() => togglePracticeNode(n.id)}
+											style={[
+												styles.pickerRow,
+												{
+													backgroundColor: checked ? theme.surfaceAlt : theme.background,
+													borderColor: checked ? theme.text : theme.hairline,
+												},
+											]}
+										>
+											<View
+												style={[
+													styles.pickerCheck,
+													{
+														borderColor: checked ? theme.primaryBg : theme.border,
+														backgroundColor: checked ? theme.primaryBg : "transparent",
+													},
+												]}
+											>
+												{checked && <Check color={theme.primaryFg} size={12} />}
+											</View>
+											<View style={{ flex: 1, gap: 2 }}>
+												<Text style={[styles.pickerNodeName, { color: theme.text }]} numberOfLines={1}>
+													{n.name}
+												</Text>
+												<Text style={[styles.pickerNodeStmt, { color: theme.textMuted }]} numberOfLines={2}>
+													{n.statement}
+												</Text>
+											</View>
+										</Pressable>
+									);
+								})}
+						</ScrollView>
+						<View style={styles.pickerFooter}>
+							<Pressable
+								onPress={() => {
+									setPracticePickerOpen(false);
+									void openNewSession("practice");
+								}}
+								style={[styles.pickerSecondaryBtn, { borderColor: theme.border }]}
+							>
+								<Text style={[styles.primaryActionText, { color: theme.textMuted }]}>Free-form</Text>
+							</Pressable>
+							<Pressable
+								onPress={() => void confirmPracticePicker()}
+								style={[styles.pickerPrimaryBtn, { backgroundColor: theme.primaryBg }]}
+							>
+								<Text style={[styles.primaryActionText, { color: theme.primaryFg }]}>
+									{practiceSelectedIds.length > 0
+										? `Start (${practiceSelectedIds.length})`
+										: "Start practice"}
+								</Text>
+							</Pressable>
+						</View>
+					</Pressable>
+				</Pressable>
 			</Modal>
 
 			{/* 1:1 Swipe-In / Swipe-Out Session History Drawer */}
@@ -802,4 +944,17 @@ const styles = StyleSheet.create({
 	searchInput: { flex: 1, fontSize: 13, paddingVertical: 0 },
 	sessionRow: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 10 },
 	sessionTitle: { flex: 1, fontSize: 13 },
+	pickerOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.68)", justifyContent: "center", padding: 18 },
+	pickerCard: { maxHeight: "82%", borderRadius: 14, borderWidth: 1, padding: 16, gap: 12 },
+	pickerHeader: { flexDirection: "row", alignItems: "center", gap: 10 },
+	pickerTitle: { fontSize: 16, fontWeight: "600" },
+	pickerSearchBox: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, height: 38 },
+	pickerList: { maxHeight: 340 },
+	pickerRow: { flexDirection: "row", alignItems: "flex-start", gap: 10, borderWidth: 1, borderRadius: 9, padding: 10 },
+	pickerCheck: { width: 18, height: 18, borderRadius: 4, borderWidth: 1, alignItems: "center", justifyContent: "center", marginTop: 2 },
+	pickerNodeName: { fontSize: 13, fontWeight: "600" },
+	pickerNodeStmt: { fontSize: 12, lineHeight: 16 },
+	pickerFooter: { flexDirection: "row", gap: 8, paddingTop: 2 },
+	pickerSecondaryBtn: { flex: 1, borderWidth: 1, borderRadius: 9, paddingVertical: 11, alignItems: "center" },
+	pickerPrimaryBtn: { flex: 1.5, borderRadius: 9, paddingVertical: 11, alignItems: "center" },
 });

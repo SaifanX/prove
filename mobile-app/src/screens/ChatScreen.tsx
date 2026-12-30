@@ -18,6 +18,7 @@ import {
 	type NativeScrollEvent,
 	type NativeSyntheticEvent,
 } from "react-native";
+import * as Clipboard from "expo-clipboard";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystemLegacy from "expo-file-system/legacy";
@@ -29,19 +30,23 @@ import {
 	Check,
 	ChevronDown,
 	ChevronRight,
+	ChevronUp,
 	Copy,
 	FileText,
 	ImagePlus,
 	Layers,
+	MessageSquareQuote,
 	Mic,
 	MoreVertical,
 	PanelLeftOpen,
 	Plus,
 	RefreshCw,
 	RotateCcw,
+	Search,
 	Settings2,
 	Square,
 	SquarePen,
+	Waypoints,
 	X,
 } from "lucide-react-native";
 import {
@@ -49,6 +54,8 @@ import {
 	createChat,
 	deleteChat,
 	getChatWithMessages,
+	listGraphNodes,
+	listSideThreads,
 	logCalibration,
 	makeId,
 	renameChat,
@@ -74,8 +81,9 @@ import { useDialog } from "../components/DialogProvider";
 import { MarkdownText } from "../components/MarkdownText";
 import { ChatModelDrawer } from "../components/ChatModelDrawer";
 import { PlanGraphBlock } from "../components/PlanGraphBlock";
+import { SideChatModal } from "../components/SideChatModal";
 import { SafeAreaView } from "react-native-safe-area-context";
-import type { PlanBlockData, ProviderConfig, QuestionOptionItem, StructuredQuestion, SyncChat, SyncMessage, ThinkingLevel } from "../types";
+import type { PlanBlockData, ProviderConfig, QuestionOptionItem, SideThread, StructuredQuestion, SyncChat, SyncGraphNode, SyncMessage, ThinkingLevel } from "../types";
 
 const CONFIDENCE_STOPS = [0, 25, 50, 75, 100] as const;
 const OPTION_LETTERS = "ABCDEFGHIJ";
@@ -525,20 +533,26 @@ const MessageRow = React.memo(function MessageRow({
 	item,
 	isLastAssistant,
 	alreadyAnswered,
+	isFindHighlighted,
+	sideThreadCount,
 	sending,
 	onSubmitAnswer,
 	onMakeFlashcard,
 	onQuickSaveCard,
+	onOpenSideChat,
 	onCopyText,
 	onRegenerate,
 }: {
 	item: SyncMessage;
 	isLastAssistant: boolean;
 	alreadyAnswered: boolean;
+	isFindHighlighted: boolean;
+	sideThreadCount: number;
 	sending: boolean;
 	onSubmitAnswer: (messageId: string, summary: string, answerStateJson: string, thinking?: string, confidence?: number) => void;
 	onMakeFlashcard: (item: SyncMessage) => void;
 	onQuickSaveCard: (front: string, back: string) => void;
+	onOpenSideChat: (item: SyncMessage) => void;
 	onCopyText: (text: string) => void;
 	onRegenerate: () => void;
 }) {
@@ -567,7 +581,15 @@ const MessageRow = React.memo(function MessageRow({
 
 	if (item.role === "user") {
 		return (
-			<View style={[styles.userBubble, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+			<View
+				style={[
+					styles.userBubble,
+					{
+						backgroundColor: theme.surface,
+						borderColor: isFindHighlighted ? theme.accent : theme.hairline,
+					},
+				]}
+			>
 				<MarkdownText content={item.text} />
 				{item.thinking ? (
 					<Text style={[styles.userThinking, { color: theme.textMuted }]}>
@@ -583,7 +605,12 @@ const MessageRow = React.memo(function MessageRow({
 	const isAnsweredOrDismissed = alreadyAnswered || Boolean(savedAnswer);
 
 	return (
-		<View style={styles.assistantBlock}>
+		<View
+			style={[
+				styles.assistantBlock,
+				isFindHighlighted && { borderLeftWidth: 2, borderLeftColor: theme.accent, paddingLeft: 10 },
+			]}
+		>
 			{item.thinking ? (
 				<Pressable
 					onPress={() => {
@@ -624,9 +651,19 @@ const MessageRow = React.memo(function MessageRow({
 					<Copy color={theme.textMuted} size={12} />
 					<Text style={[styles.actionText, { color: theme.textMuted }]}>Copy</Text>
 				</Pressable>
+				<Pressable
+					onPress={() => onOpenSideChat(item)}
+					style={[styles.actionBtn, { borderColor: sideThreadCount > 0 ? theme.accent : theme.hairline }]}
+					hitSlop={6}
+				>
+					<MessageSquareQuote color={sideThreadCount > 0 ? theme.accent : theme.textMuted} size={12} />
+					<Text style={[styles.actionText, { color: sideThreadCount > 0 ? theme.accent : theme.textMuted }]}>
+						{sideThreadCount > 0 ? `Side (${sideThreadCount})` : "Side chat"}
+					</Text>
+				</Pressable>
 				<Pressable onPress={() => onMakeFlashcard(item)} style={[styles.actionBtn, { borderColor: theme.hairline }]} hitSlop={6}>
 					<Layers color={theme.textMuted} size={12} />
-					<Text style={[styles.actionText, { color: theme.textMuted }]}>Make Flashcard</Text>
+					<Text style={[styles.actionText, { color: theme.textMuted }]}>Flashcard</Text>
 				</Pressable>
 				{isLastAssistant && !sending && (
 					<Pressable onPress={onRegenerate} style={[styles.actionBtn, { borderColor: theme.hairline }]} hitSlop={6}>
@@ -676,6 +713,13 @@ export function ChatScreen({
 	const [modelDrawerOpen, setModelDrawerOpen] = useState(false);
 	const [usageOpen, setUsageOpen] = useState(false);
 	const [planMapOpen, setPlanMapOpen] = useState(false);
+	const [checkExpanded, setCheckExpanded] = useState(false);
+	const [sideThreads, setSideThreads] = useState<SideThread[]>([]);
+	const [sideAnchorMsg, setSideAnchorMsg] = useState<SyncMessage | null>(null);
+	const [sessionNodes, setSessionNodes] = useState<SyncGraphNode[]>([]);
+	const [findOpen, setFindOpen] = useState(false);
+	const [findQuery, setFindQuery] = useState("");
+	const [findCursor, setFindCursor] = useState(0);
 	const [lastError, setLastError] = useState<{ message: string; retryText: string } | null>(null);
 	const [showScrollDown, setShowScrollDown] = useState(false);
 
@@ -720,11 +764,19 @@ export function ChatScreen({
 				updatedAt: new Date().toISOString(),
 				messages: [],
 			});
+			setSideThreads([]);
+			setSessionNodes([]);
 			return;
 		}
 		isNearBottomRef.current = true;
 		setShowScrollDown(false);
-		void getChatWithMessages(chatId).then(setChat);
+		void Promise.all([getChatWithMessages(chatId), listSideThreads(chatId), listGraphNodes()]).then(
+			([loadedChat, threads, allNodes]) => {
+				setChat(loadedChat);
+				setSideThreads(threads);
+				setSessionNodes(allNodes.filter((n) => n.sessionId === chatId));
+			},
+		);
 	}, [chatId, draftKind]);
 
 	const handleScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -977,9 +1029,11 @@ export function ChatScreen({
 			setChat((prev) => (prev ? { ...prev, messages: [...prev.messages, aiMsg] } : prev));
 
 			if (reply.extractedNodes.length > 0) {
+				const added: SyncGraphNode[] = [];
 				for (const cand of reply.extractedNodes) {
-					await upsertGraphNode({ name: cand.name, statement: cand.statement, sessionId: active.id });
+					added.push(await upsertGraphNode({ name: cand.name, statement: cand.statement, sessionId: active.id }));
 				}
+				setSessionNodes((prev) => [...added, ...prev]);
 				onTitleChange?.();
 				dialog.toast(`+${reply.extractedNodes.length} added to Knowledge Graph`, "success");
 			}
@@ -1112,6 +1166,7 @@ export function ChatScreen({
 			title: chat?.title ?? "Chat options",
 			actions: [
 				{ label: "View Learning Plan", onPress: () => setPlanMapOpen(true) },
+				{ label: "Search in chat", onPress: () => { setFindOpen(true); setFindCursor(0); } },
 				{ label: "Usage & stats", onPress: () => setUsageOpen(true) },
 				{ label: "Extract chat as Markdown", onPress: () => void handleExportMarkdown() },
 				...(chat && chat.id !== "__draft__"
@@ -1155,9 +1210,14 @@ export function ChatScreen({
 	};
 
 	const handleCopyText = useCallback(async (text: string) => {
-		haptic.tap();
-		await Share.share({ message: text }).catch(() => {});
-	}, []);
+		try {
+			await Clipboard.setStringAsync(text);
+			haptic.tap();
+			dialog.toast("Copied to clipboard", "success");
+		} catch {
+			dialog.toast("Could not copy", "error");
+		}
+	}, [dialog]);
 
 	const handleRegenerate = useCallback(() => {
 		if (!chat || sending) return;
@@ -1227,6 +1287,45 @@ export function ChatScreen({
 		return null;
 	}, [chat?.messages, answeredIds]);
 
+	useEffect(() => {
+		setCheckExpanded(false);
+	}, [dockedQuestion?.msg.id]);
+
+	const sideCountByMsg = useMemo(() => {
+		const map = new Map<string, number>();
+		for (const t of sideThreads) {
+			map.set(t.anchorMessageId, (map.get(t.anchorMessageId) ?? 0) + t.messages.length);
+		}
+		return map;
+	}, [sideThreads]);
+
+	const findMatches = useMemo(() => {
+		const q = findQuery.trim().toLowerCase();
+		if (!q) return [] as number[];
+		const list = chat?.messages ?? [];
+		const out: number[] = [];
+		list.forEach((m, idx) => {
+			if ((m.text ?? "").toLowerCase().includes(q) || (m.thinking ?? "").toLowerCase().includes(q)) {
+				out.push(idx);
+			}
+		});
+		return out;
+	}, [chat?.messages, findQuery]);
+
+	const jumpToMatch = useCallback((nextCursor: number) => {
+		if (findMatches.length === 0) return;
+		const wrapped = ((nextCursor % findMatches.length) + findMatches.length) % findMatches.length;
+		setFindCursor(wrapped);
+		const msgIdx = findMatches[wrapped]!;
+		isNearBottomRef.current = false;
+		setShowScrollDown(true);
+		listRef.current?.scrollToIndex({ index: msgIdx, animated: true, viewPosition: 0.25 });
+	}, [findMatches]);
+
+	const activeFindMsgId = findOpen && findMatches.length > 0
+		? chat?.messages[findMatches[findCursor] ?? -1]?.id ?? null
+		: null;
+
 	const latestPlan = useMemo<PlanBlockData | null>(() => {
 		const list = chat?.messages ?? [];
 		for (let i = list.length - 1; i >= 0; i--) {
@@ -1250,17 +1349,23 @@ export function ChatScreen({
 				item={item}
 				isLastAssistant={item.id === lastAssistantId}
 				alreadyAnswered={answeredIds.has(item.id)}
+				isFindHighlighted={item.id === activeFindMsgId}
+				sideThreadCount={sideCountByMsg.get(item.id) ?? 0}
 				sending={sending}
 				onSubmitAnswer={(msgId, summary, answerStateJson, thinking, conf) =>
 					void handleSubmitQuestionAnswer(msgId, summary, answerStateJson, thinking, conf)
 				}
 				onMakeFlashcard={(m) => void handleMakeFlashcard(m)}
 				onQuickSaveCard={(f, b) => void handleQuickSaveCard(f, b)}
+				onOpenSideChat={(m) => {
+					haptic.select();
+					setSideAnchorMsg(m);
+				}}
 				onCopyText={(t) => void handleCopyText(t)}
 				onRegenerate={handleRegenerate}
 			/>
 		),
-		[lastAssistantId, answeredIds, sending, handleSubmitQuestionAnswer, handleMakeFlashcard, handleQuickSaveCard, handleCopyText, handleRegenerate],
+		[lastAssistantId, answeredIds, activeFindMsgId, sideCountByMsg, sending, handleSubmitQuestionAnswer, handleMakeFlashcard, handleQuickSaveCard, handleCopyText, handleRegenerate],
 	);
 
 	const chatChars = useMemo(
@@ -1304,6 +1409,59 @@ export function ChatScreen({
 				</View>
 			</View>
 
+			{findOpen && (
+				<View style={[styles.findBar, { backgroundColor: theme.surface, borderBottomColor: theme.hairline }]}>
+					<Search color={theme.textMuted} size={14} />
+					<TextInput
+						value={findQuery}
+						onChangeText={(t) => {
+							setFindQuery(t);
+							setFindCursor(0);
+						}}
+						placeholder="Search messages…"
+						placeholderTextColor={theme.textMuted}
+						autoFocus
+						returnKeyType="search"
+						onSubmitEditing={() => jumpToMatch(0)}
+						style={[styles.findInput, { color: theme.text }]}
+					/>
+					<Text style={{ fontSize: 11, color: theme.textMuted }}>
+						{findMatches.length > 0 ? `${findCursor + 1}/${findMatches.length}` : "0/0"}
+					</Text>
+					<Pressable onPress={() => jumpToMatch(findCursor - 1)} hitSlop={8} disabled={findMatches.length === 0}>
+						<ChevronUp color={findMatches.length > 0 ? theme.text : theme.textMuted} size={16} />
+					</Pressable>
+					<Pressable onPress={() => jumpToMatch(findCursor + 1)} hitSlop={8} disabled={findMatches.length === 0}>
+						<ChevronDown color={findMatches.length > 0 ? theme.text : theme.textMuted} size={16} />
+					</Pressable>
+					<Pressable onPress={() => { setFindOpen(false); setFindQuery(""); }} hitSlop={8}>
+						<X color={theme.textMuted} size={16} />
+					</Pressable>
+				</View>
+			)}
+
+			{sessionNodes.length > 0 && !findOpen && (
+				<ScrollView
+					horizontal
+					showsHorizontalScrollIndicator={false}
+					style={[styles.conceptStrip, { borderBottomColor: theme.hairline }]}
+					contentContainerStyle={{ paddingHorizontal: 12, gap: 6, alignItems: "center" }}
+				>
+					{sessionNodes.slice(0, 8).map((n) => (
+						<Pressable
+							key={n.id}
+							onPress={() => onOpenGraph?.()}
+							style={[styles.conceptChip, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
+						>
+							<Waypoints color={theme.accent} size={11} />
+							<Text style={{ fontSize: 11, color: theme.textMuted }} numberOfLines={1}>
+								{n.name}
+							</Text>
+						</Pressable>
+					))}
+				</ScrollView>
+			)}
+
 			<View style={styles.listWrap}>
 				<FlatList
 					ref={listRef}
@@ -1315,6 +1473,12 @@ export function ChatScreen({
 					maxToRenderPerBatch={6}
 					windowSize={9}
 					removeClippedSubviews={Platform.OS === "android"}
+					onScrollToIndexFailed={(info) => {
+						listRef.current?.scrollToOffset({
+							offset: Math.max(0, info.averageItemLength * info.index),
+							animated: true,
+						});
+					}}
 					onLayout={handleListLayout}
 					onContentSizeChange={(_w, h) => {
 						contentHeightRef.current = h;
@@ -1394,28 +1558,52 @@ export function ChatScreen({
 
 			{/* Docked Active Question REPLACES/BLOCKS the main chat composer while active */}
 			{dockedQuestion && !sending ? (
-				<ScrollView
-					style={styles.questionDock}
-					contentContainerStyle={{ paddingHorizontal: 14, paddingTop: 4, paddingBottom: 12 }}
-					keyboardShouldPersistTaps="handled"
-				>
-					<QuestionCard
-						key={dockedQuestion.msg.id}
-						messageId={dockedQuestion.msg.id}
-						q={dockedQuestion.q}
-						alreadyAnswered={false}
-						savedAnswerRaw={dockedQuestion.msg.answerJson}
-						disabled={sending}
-						attachedImageUri={image?.uri}
-						onClearAttachedImage={() => setImage(null)}
-						onAttachInQuestion={openAttachMenu}
-						onDismissQuestion={(msgId) => void handleDismissQuestion(msgId)}
-						onSubmitAnswer={(msgId, summary, answerStateJson, thinking, conf) =>
-							void handleSubmitQuestionAnswer(msgId, summary, answerStateJson, thinking, conf)
-						}
-						onQuickSaveCard={(f, b) => void handleQuickSaveCard(f, b)}
-					/>
-				</ScrollView>
+				(dockedQuestion.q.type === "check" || dockedQuestion.q.type === "explain") && !checkExpanded ? (
+					<View style={[styles.revealWrap, { borderTopColor: theme.hairline, backgroundColor: theme.background }]}>
+						<Pressable
+							onPress={() => {
+								haptic.select();
+								setCheckExpanded(true);
+							}}
+							style={[styles.revealPill, { backgroundColor: theme.primaryBg }]}
+						>
+							<Text style={{ color: theme.primaryFg, fontSize: 13, fontWeight: "600", flex: 1 }}>
+								{dockedQuestion.q.type === "explain" ? "Explain in your own words · Tap to answer" : "Check your understanding · Tap to answer"}
+							</Text>
+							<ChevronUp color={theme.primaryFg} size={16} />
+						</Pressable>
+						<Pressable
+							onPress={() => void handleDismissQuestion(dockedQuestion.msg.id)}
+							hitSlop={8}
+							style={[styles.revealDismiss, { borderColor: theme.hairline, backgroundColor: theme.surface }]}
+						>
+							<X color={theme.textMuted} size={15} />
+						</Pressable>
+					</View>
+				) : (
+					<ScrollView
+						style={styles.questionDock}
+						contentContainerStyle={{ paddingHorizontal: 14, paddingTop: 4, paddingBottom: 12 }}
+						keyboardShouldPersistTaps="handled"
+					>
+						<QuestionCard
+							key={dockedQuestion.msg.id}
+							messageId={dockedQuestion.msg.id}
+							q={dockedQuestion.q}
+							alreadyAnswered={false}
+							savedAnswerRaw={dockedQuestion.msg.answerJson}
+							disabled={sending}
+							attachedImageUri={image?.uri}
+							onClearAttachedImage={() => setImage(null)}
+							onAttachInQuestion={openAttachMenu}
+							onDismissQuestion={(msgId) => void handleDismissQuestion(msgId)}
+							onSubmitAnswer={(msgId, summary, answerStateJson, thinking, conf) =>
+								void handleSubmitQuestionAnswer(msgId, summary, answerStateJson, thinking, conf)
+							}
+							onQuickSaveCard={(f, b) => void handleQuickSaveCard(f, b)}
+						/>
+					</ScrollView>
+				)
 			) : (
 				/* Gemini-style clean pill composer */
 				<View style={styles.composerOuter}>
@@ -1600,6 +1788,20 @@ export function ChatScreen({
 					</Pressable>
 				</Pressable>
 			</Modal>
+
+			<SideChatModal
+				visible={Boolean(sideAnchorMsg)}
+				chatId={chat?.id ?? "__draft__"}
+				anchorMsg={sideAnchorMsg}
+				thread={sideAnchorMsg ? (sideThreads.find((t) => t.anchorMessageId === sideAnchorMsg.id) ?? null) : null}
+				onClose={() => setSideAnchorMsg(null)}
+				onUpdated={(next) => {
+					setSideThreads((prev) => {
+						const rest = prev.filter((t) => t.id !== next.id);
+						return [next, ...rest];
+					});
+				}}
+			/>
 		</KeyboardAvoidingView>
 	);
 }
@@ -1656,9 +1858,6 @@ const styles = StyleSheet.create({
 	thumbRow: { flexDirection: "row", alignItems: "center", marginBottom: 8 },
 	thumb: { width: 52, height: 52, borderRadius: 8 },
 	thumbRemove: { position: "absolute", left: 38, top: -4, width: 20, height: 20, borderRadius: 99, alignItems: "center", justifyContent: "center" },
-	input: { minHeight: 38, maxHeight: 110, fontSize: 15, lineHeight: 21, paddingVertical: 2 },
-	composerBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 6 },
-	modelChip: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4, maxWidth: 180 },
 	errorCard: { borderWidth: 1, borderRadius: 10, padding: 12, marginTop: 4 },
 	errorBtn: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 6 },
 	scrollDownBtn: {
@@ -1678,6 +1877,11 @@ const styles = StyleSheet.create({
 	pillMicBtn: { width: 34, height: 34, borderRadius: 99, alignItems: "center", justifyContent: "center" },
 	barTrack: { height: 6, borderRadius: 99, overflow: "hidden" },
 	barFill: { height: "100%", borderRadius: 99 },
-	attachBtn: { padding: 6 },
-	sendBtn: { width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center" },
+	findBar: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: 1 },
+	findInput: { flex: 1, fontSize: 13, paddingVertical: 2 },
+	conceptStrip: { maxHeight: 38, borderBottomWidth: 1 },
+	conceptChip: { flexDirection: "row", alignItems: "center", gap: 4, borderWidth: 1, borderRadius: 99, paddingHorizontal: 9, paddingVertical: 4 },
+	revealWrap: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderTopWidth: 1 },
+	revealPill: { flex: 1, flexDirection: "row", alignItems: "center", borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, gap: 8 },
+	revealDismiss: { width: 42, height: 42, borderRadius: 12, borderWidth: 1, alignItems: "center", justifyContent: "center" },
 });

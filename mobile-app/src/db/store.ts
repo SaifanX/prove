@@ -1,5 +1,5 @@
 import * as SQLite from "expo-sqlite";
-import type { SyncBundle, SyncChat, SyncFlashcard, SyncGraphChain, SyncGraphNode, SyncMessage } from "../types";
+import type { SideThread, SideThreadMessage, SyncBundle, SyncChat, SyncFlashcard, SyncGraphChain, SyncGraphNode, SyncMessage } from "../types";
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -89,6 +89,16 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 				CREATE INDEX IF NOT EXISTS idx_chats_pinned_updated ON chats(pinned DESC, updated_at DESC);
 				CREATE INDEX IF NOT EXISTS idx_flashcards_due ON flashcards(deleted, due_at);
 				CREATE INDEX IF NOT EXISTS idx_graph_nodes_active ON graph_nodes(deleted, created_at);
+				CREATE TABLE IF NOT EXISTS side_threads (
+					id TEXT PRIMARY KEY,
+					chat_id TEXT NOT NULL,
+					anchor_message_id TEXT NOT NULL,
+					anchor_excerpt TEXT NOT NULL,
+					messages_json TEXT NOT NULL,
+					updated_at TEXT NOT NULL,
+					FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
+				);
+				CREATE INDEX IF NOT EXISTS idx_side_threads_chat ON side_threads(chat_id, anchor_message_id);
 			`);
 		} catch { /* ignore */ }
 		try {
@@ -99,6 +109,16 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 					is_correct INTEGER NOT NULL,
 					created_at TEXT NOT NULL
 				);
+				CREATE TABLE IF NOT EXISTS side_threads (
+					id TEXT PRIMARY KEY,
+					chat_id TEXT NOT NULL,
+					anchor_message_id TEXT NOT NULL,
+					anchor_excerpt TEXT NOT NULL,
+					messages_json TEXT NOT NULL,
+					updated_at TEXT NOT NULL,
+					FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
+				);
+				CREATE INDEX IF NOT EXISTS idx_side_threads_chat ON side_threads(chat_id, anchor_message_id);
 			`);
 		} catch { /* ignore */ }
 		return db;
@@ -201,6 +221,43 @@ export async function getTotalUsageStats(): Promise<UsageStats> {
 		nodes: nodes?.c ?? 0,
 		cards: cards?.c ?? 0,
 	};
+}
+
+export async function listSideThreads(chatId: string): Promise<SideThread[]> {
+	const db = await getDb();
+	const rows = await db.getAllAsync<{
+		id: string; chat_id: string; anchor_message_id: string; anchor_excerpt: string; messages_json: string; updated_at: string;
+	}>("SELECT * FROM side_threads WHERE chat_id = ? ORDER BY updated_at DESC", [chatId]);
+	return rows.map((r) => {
+		let messages: SideThreadMessage[] = [];
+		try {
+			const parsed = JSON.parse(r.messages_json) as unknown;
+			if (Array.isArray(parsed)) messages = parsed as SideThreadMessage[];
+		} catch { /* ignore */ }
+		return {
+			id: r.id,
+			chatId: r.chat_id,
+			anchorMessageId: r.anchor_message_id,
+			anchorExcerpt: r.anchor_excerpt,
+			messages,
+			updatedAt: r.updated_at,
+		};
+	});
+}
+
+export async function upsertSideThread(thread: SideThread): Promise<void> {
+	const db = await getDb();
+	await db.runAsync(
+		"INSERT OR REPLACE INTO side_threads (id, chat_id, anchor_message_id, anchor_excerpt, messages_json, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+		[
+			thread.id,
+			thread.chatId,
+			thread.anchorMessageId,
+			thread.anchorExcerpt,
+			JSON.stringify(thread.messages),
+			thread.updatedAt,
+		],
+	);
 }
 
 export async function getChatWithMessages(chatId: string): Promise<SyncChat | null> {
@@ -451,7 +508,7 @@ export async function exportLocalBundle(): Promise<SyncBundle> {
 		),
 		db.getAllAsync<{
 			id: string; chat_id: string; role: string; text: string; question_json: string | null;
-			plan_json: string | null; thinking: string | null; confidence: number | null; created_at: string;
+			answer_json: string | null; plan_json: string | null; thinking: string | null; confidence: number | null; created_at: string;
 		}>("SELECT * FROM messages ORDER BY created_at ASC"),
 		listGraphNodes(),
 		listGraphChains(),
@@ -470,6 +527,7 @@ export async function exportLocalBundle(): Promise<SyncBundle> {
 			role: m.role === "assistant" ? "assistant" : "user",
 			text: m.text,
 			questionJson: m.question_json ?? undefined,
+			answerJson: m.answer_json ?? undefined,
 			planJson: m.plan_json ?? undefined,
 			thinking: m.thinking ?? undefined,
 			confidence: typeof m.confidence === "number" ? m.confidence : undefined,
@@ -562,11 +620,14 @@ export async function mergeRemoteBundle(bundle: SyncBundle): Promise<{ chats: nu
 			// Deduplicate strictly by message.id so repeated replies like "I don't know." are never dropped
 			for (const msg of chat.messages) {
 				await db.runAsync(
-					"INSERT OR IGNORE INTO messages (id, chat_id, role, text, question_json, plan_json, thinking, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-					[msg.id, chat.id, msg.role, msg.text, msg.questionJson ?? null, msg.planJson ?? null, msg.thinking ?? null, msg.confidence ?? null, msg.createdAt],
+					"INSERT OR IGNORE INTO messages (id, chat_id, role, text, question_json, answer_json, plan_json, thinking, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+					[msg.id, chat.id, msg.role, msg.text, msg.questionJson ?? null, msg.answerJson ?? null, msg.planJson ?? null, msg.thinking ?? null, msg.confidence ?? null, msg.createdAt],
 				);
 				if (msg.planJson) {
 					await db.runAsync("UPDATE messages SET plan_json = ? WHERE id = ? AND plan_json IS NULL", [msg.planJson, msg.id]);
+				}
+				if (msg.answerJson) {
+					await db.runAsync("UPDATE messages SET answer_json = ? WHERE id = ? AND answer_json IS NULL", [msg.answerJson, msg.id]);
 				}
 			}
 		}
