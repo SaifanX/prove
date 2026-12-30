@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import * as Notifications from "expo-notifications";
 import * as ImagePicker from "expo-image-picker";
@@ -79,12 +79,14 @@ export function SettingsScreen({
 	onSynced,
 	onSignOut,
 	onRequestAuth,
+	onExitSettings,
 }: {
 	session: ConvexSession | null;
 	backHandlerRef?: React.MutableRefObject<(() => boolean) | null>;
 	onSynced?: () => void;
 	onSignOut?: () => void;
 	onRequestAuth?: () => void;
+	onExitSettings?: () => void;
 }) {
 	const { theme, setThemeId } = useTheme();
 	const dialog = useDialog();
@@ -92,25 +94,8 @@ export function SettingsScreen({
 
 	const [section, setSection] = useState<SectionId>("menu");
 	const [pickingSlot, setPickingSlot] = useState<"strongModel" | "cheapModel" | "visionModel" | null>(null);
-
-	useEffect(() => {
-		if (!backHandlerRef) return;
-		backHandlerRef.current = () => {
-			if (pickingSlot) {
-				setPickingSlot(null);
-				return true;
-			}
-			if (section !== "menu") {
-				setSection("menu");
-				return true;
-			}
-			return false;
-		};
-		return () => {
-			if (backHandlerRef) backHandlerRef.current = null;
-		};
-	}, [backHandlerRef, section, pickingSlot]);
 	const [cfg, setCfg] = useState<ProviderConfig>(DEFAULT_PROVIDER_CONFIG);
+	const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
 	const [lastSync, setLastSync] = useState<string | null>(null);
 	const [syncing, setSyncing] = useState(false);
 	const [showKey, setShowKey] = useState(false);
@@ -126,6 +111,8 @@ export function SettingsScreen({
 		media: "unknown",
 	});
 
+	const isDirty = savedSnapshot !== null && JSON.stringify(cfg) !== savedSnapshot;
+
 	const refreshPerms = async () => {
 		try {
 			const [n, c, m] = await Promise.all([
@@ -139,7 +126,9 @@ export function SettingsScreen({
 
 	useEffect(() => {
 		void (async () => {
-			setCfg(await loadProviderConfig());
+			const loaded = await loadProviderConfig();
+			setCfg(loaded);
+			setSavedSnapshot(JSON.stringify(loaded));
 			setLastSync(await loadLastCloudSync());
 			setUsage(await getTotalUsageStats());
 			setCalibration(await getCalibrationStats());
@@ -147,10 +136,66 @@ export function SettingsScreen({
 		})();
 	}, []);
 
-	const save = async (nextCfg = cfg, label = "Settings saved") => {
+	const save = useCallback(async (nextCfg = cfg, label = "Settings saved") => {
 		await saveProviderConfig(nextCfg);
+		setSavedSnapshot(JSON.stringify(nextCfg));
 		dialog.toast(label, "success");
-	};
+	}, [cfg, dialog]);
+
+	const promptUnsavedThen = useCallback((proceed: () => void) => {
+		if (!isDirty) {
+			proceed();
+			return;
+		}
+		haptic.warning();
+		dialog.actionSheet({
+			title: "Save your settings?",
+			subtitle: "You edited settings that haven't been saved yet.",
+			actions: [
+				{
+					label: "Save changes",
+					onPress: async () => {
+						await save(cfg, "Settings saved");
+						proceed();
+					},
+				},
+				{
+					label: "Discard edits",
+					destructive: true,
+					onPress: () => {
+						if (savedSnapshot) {
+							try {
+								setCfg(JSON.parse(savedSnapshot) as ProviderConfig);
+							} catch { /* ignore */ }
+						}
+						proceed();
+					},
+				},
+			],
+		});
+	}, [isDirty, dialog, save, cfg, savedSnapshot]);
+
+	useEffect(() => {
+		if (!backHandlerRef) return;
+		backHandlerRef.current = () => {
+			if (pickingSlot) {
+				setPickingSlot(null);
+				return true;
+			}
+			if (section !== "menu") {
+				promptUnsavedThen(() => setSection("menu"));
+				return true;
+			}
+			if (isDirty) {
+				promptUnsavedThen(() => onExitSettings?.());
+				return true;
+			}
+			return false;
+		};
+		return () => {
+			if (backHandlerRef) backHandlerRef.current = null;
+		};
+	}, [backHandlerRef, section, pickingSlot, isDirty, promptUnsavedThen, onExitSettings]);
 
 	const updateAgent = (patch: Partial<AgentConfig>) => {
 		setCfg((prev) => ({
@@ -182,7 +227,6 @@ export function SettingsScreen({
 		setTesting(true);
 		setTestResult(null);
 		try {
-			await saveProviderConfig(cfg);
 			const res = await testProviderConnection(cfg);
 			if (res.ok) {
 				setTestResult({ ok: true, text: `Connected to ${res.model} (${res.latencyMs}ms)` });
@@ -200,7 +244,6 @@ export function SettingsScreen({
 		setFetchingModels(true);
 		setAvailableModels([]);
 		try {
-			await saveProviderConfig(cfg);
 			const models = await listProviderModels(cfg);
 			setAvailableModels(models);
 			if (models.length > 0) {
@@ -209,7 +252,6 @@ export function SettingsScreen({
 					cachedModels: { ...(cfg.cachedModels ?? {}), [cfg.activeProvider]: models },
 				};
 				setCfg(updated);
-				await saveProviderConfig(updated);
 			}
 			if (models.length === 0) dialog.toast("No chat models returned", "error");
 			else dialog.toast(`Found ${models.length} models`, "success");
@@ -249,11 +291,22 @@ export function SettingsScreen({
 	};
 
 	const renderBackHeader = (title: string) => (
-		<Pressable onPress={() => setSection("menu")} style={styles.backRow} hitSlop={8}>
-			<ChevronLeft color={theme.textMuted} size={18} />
-			<Text style={[styles.backText, { color: theme.textMuted }]}>Settings</Text>
-			<Text style={[styles.sectionTitle, { color: theme.text }]}>/ {title}</Text>
-		</Pressable>
+		<View style={styles.rowBetween}>
+			<Pressable onPress={() => promptUnsavedThen(() => setSection("menu"))} style={styles.backRow} hitSlop={8}>
+				<ChevronLeft color={theme.textMuted} size={18} />
+				<Text style={[styles.backText, { color: theme.textMuted }]}>Settings</Text>
+				<Text style={[styles.sectionTitle, { color: theme.text }]}>/ {title}</Text>
+			</Pressable>
+			{isDirty && (
+				<Pressable
+					onPress={() => void save(cfg, "Settings saved")}
+					style={[styles.unsavedPill, { borderColor: theme.warning, backgroundColor: `${theme.warning}22` }]}
+					hitSlop={6}
+				>
+					<Text style={{ fontSize: 10, fontWeight: "700", color: theme.warning }}>SAVE EDITS</Text>
+				</Pressable>
+			)}
+		</View>
 	);
 
 	// ── Level 1: Grouped Dark Settings (matches Screenshot 4) ─────────────────
@@ -526,7 +579,9 @@ export function SettingsScreen({
 						)}
 
 						<Pressable style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void save(cfg, "Keys saved securely")}>
-							<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>Save Keys Securely</Text>
+							<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
+								{isDirty ? "Save Keys Securely *" : "Save Keys Securely"}
+							</Text>
 						</Pressable>
 					</View>
 
@@ -592,7 +647,9 @@ export function SettingsScreen({
 							style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text }]}
 						/>
 						<Pressable style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void save(cfg, "Voice & Search keys saved")}>
-							<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>Save Voice & Search Keys</Text>
+							<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
+								{isDirty ? "Save Voice & Search Keys *" : "Save Voice & Search Keys"}
+							</Text>
 						</Pressable>
 					</View>
 
@@ -777,7 +834,9 @@ export function SettingsScreen({
 						/>
 
 						<Pressable style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void save(cfg, "Agent settings saved")}>
-							<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>Save Agent Settings</Text>
+							<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
+								{isDirty ? "Save Agent Settings *" : "Save Agent Settings"}
+							</Text>
 						</Pressable>
 					</View>
 				</>
@@ -857,7 +916,9 @@ export function SettingsScreen({
 						</Pressable>
 
 						<Pressable style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void save(cfg, "Graph settings saved")}>
-							<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>Save Graph Settings</Text>
+							<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
+								{isDirty ? "Save Graph Settings *" : "Save Graph Settings"}
+							</Text>
 						</Pressable>
 					</View>
 				</>
@@ -1193,6 +1254,7 @@ const styles = StyleSheet.create({
 	menuSub: { fontSize: 11, marginTop: 2 },
 	footnote: { fontSize: 11, lineHeight: 16, textAlign: "center", paddingHorizontal: 16, marginTop: 12 },
 	backRow: { flexDirection: "row", alignItems: "center", gap: 4, marginBottom: 2 },
+	unsavedPill: { borderWidth: 1, borderRadius: 99, paddingHorizontal: 9, paddingVertical: 3 },
 	backText: { fontSize: 13, fontWeight: "500" },
 	sectionTitle: { fontSize: 14, fontWeight: "600" },
 	group: { borderRadius: 18, padding: 15, gap: 10 },

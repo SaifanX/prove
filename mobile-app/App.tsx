@@ -53,12 +53,14 @@ import {
 	addMessage,
 	createChat,
 	deleteChat,
+	getChatDraft,
 	getMeta,
 	getStudyActivityDates,
 	listChats,
 	listFlashcards,
 	listGraphNodes,
 	renameChat,
+	setChatDraft,
 } from "./src/db/store";
 import type { SyncChat, SyncGraphNode } from "./src/types";
 
@@ -122,6 +124,16 @@ function MobileAppShell() {
 		});
 	}, []);
 
+	const exitSettingsRoute = useCallback(() => {
+		if (routeStack.length > 0) {
+			const prev = routeStack[routeStack.length - 1]!;
+			setRouteStack((s) => s.slice(0, -1));
+			setRoute(prev);
+			return;
+		}
+		setRoute("learn");
+	}, [routeStack]);
+
 	const popRoute = useCallback((): boolean => {
 		if (route === "settings" && settingsBackRef.current?.()) {
 			return true;
@@ -148,11 +160,35 @@ function MobileAppShell() {
 	const [draftKind, setDraftKind] = useState<"teach" | "practice">("teach");
 	const [query, setQuery] = useState("");
 	const [homePrompt, setHomePrompt] = useState("");
+	const homePromptTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const homePromptLatestRef = useRef("");
+	homePromptLatestRef.current = homePrompt;
 	const [practicePickerOpen, setPracticePickerOpen] = useState(false);
 	const [practiceNodes, setPracticeNodes] = useState<SyncGraphNode[]>([]);
 	const [practiceSelectedIds, setPracticeSelectedIds] = useState<string[]>([]);
 	const [practiceSearch, setPracticeSearch] = useState("");
 	const didAutoSyncRef = useRef(false);
+
+	useEffect(() => {
+		void getChatDraft("__home__").then((saved) => {
+			if (saved) setHomePrompt(saved);
+		});
+		return () => {
+			if (homePromptTimerRef.current) {
+				clearTimeout(homePromptTimerRef.current);
+				void setChatDraft("__home__", homePromptLatestRef.current);
+			}
+		};
+	}, []);
+
+	const updateHomePrompt = (next: string) => {
+		setHomePrompt(next);
+		if (homePromptTimerRef.current) clearTimeout(homePromptTimerRef.current);
+		homePromptTimerRef.current = setTimeout(() => {
+			homePromptTimerRef.current = null;
+			void setChatDraft("__home__", next);
+		}, 300);
+	};
 
 	const refreshAll = useCallback(async () => {
 		const [loadedChats, loadedNodes, loadedCards, dates, restRaw] = await Promise.all([
@@ -298,7 +334,12 @@ function MobileAppShell() {
 		const created = await createChat(clean.slice(0, 42), kind);
 		await addMessage(created.id, { role: "user", text: clean });
 		await refreshAll();
+		if (homePromptTimerRef.current) {
+			clearTimeout(homePromptTimerRef.current);
+			homePromptTimerRef.current = null;
+		}
 		setHomePrompt("");
+		void setChatDraft("__home__", "");
 		setActiveChatId(created.id);
 		pushRoute("chat");
 	};
@@ -545,6 +586,7 @@ function MobileAppShell() {
 						onSynced={() => void refreshAll()}
 						onSignOut={() => void handleSignOut()}
 						onRequestAuth={() => setAuthModalVisible(true)}
+						onExitSettings={exitSettingsRoute}
 					/>
 				) : (
 					/* Editorial, single-action Learn screen (no 3-card dashboard shell) */
@@ -663,7 +705,7 @@ function MobileAppShell() {
 							<View style={[styles.promptCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
 								<TextInput
 									value={homePrompt}
-									onChangeText={setHomePrompt}
+									onChangeText={updateHomePrompt}
 									placeholder="Ask anything to start a lesson…"
 									placeholderTextColor={theme.textMuted}
 									onSubmitEditing={() => {

@@ -481,6 +481,34 @@ export async function setMeta(key: string, value: string): Promise<void> {
 	await db.runAsync("INSERT OR REPLACE INTO study_meta (key, value) VALUES (?, ?)", [key, value]);
 }
 
+export async function getChatDraft(chatKey: string): Promise<string> {
+	return (await getMeta(`draft:chat:${chatKey}`)) ?? "";
+}
+
+export async function setChatDraft(chatKey: string, text: string): Promise<void> {
+	const db = await getDb();
+	const key = `draft:chat:${chatKey}`;
+	if (!text) {
+		await db.runAsync("DELETE FROM study_meta WHERE key = ?", [key]);
+	} else {
+		await db.runAsync("INSERT OR REPLACE INTO study_meta (key, value) VALUES (?, ?)", [key, text]);
+	}
+}
+
+export async function getQuestionDraft(messageId: string): Promise<string | null> {
+	return getMeta(`draft:q:${messageId}`);
+}
+
+export async function setQuestionDraft(messageId: string, json: string | null): Promise<void> {
+	const db = await getDb();
+	const key = `draft:q:${messageId}`;
+	if (!json) {
+		await db.runAsync("DELETE FROM study_meta WHERE key = ?", [key]);
+	} else {
+		await db.runAsync("INSERT OR REPLACE INTO study_meta (key, value) VALUES (?, ?)", [key, json]);
+	}
+}
+
 export async function logStudyEvent(kind: "review" | "focus" | "chat"): Promise<void> {
 	const db = await getDb();
 	await db.runAsync(

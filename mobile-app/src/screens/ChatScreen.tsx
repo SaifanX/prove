@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	ActivityIndicator,
+	AppState,
 	FlatList,
 	Image,
 	Keyboard,
@@ -54,7 +55,9 @@ import {
 	addMessage,
 	createChat,
 	deleteChat,
+	getChatDraft,
 	getChatWithMessages,
+	getQuestionDraft,
 	listGraphNodes,
 	listSideThreads,
 	logCalibration,
@@ -62,6 +65,8 @@ import {
 	renameChat,
 	saveFlashcard,
 	saveMessageAnswer,
+	setChatDraft,
+	setQuestionDraft,
 	togglePinChat,
 	upsertGraphNode,
 } from "../db/store";
@@ -367,6 +372,9 @@ const QuestionCard = React.memo(function QuestionCard({
 
 	const dismissed = Boolean(saved?.dismissed);
 	const submitted = alreadyAnswered || localSubmitted || dismissed;
+	const qDraftHydratedRef = useRef(false);
+	const qDraftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const qDraftLatestRef = useRef<string | null>(null);
 
 	useEffect(() => {
 		if (!saved || localSubmitted) return;
@@ -379,6 +387,73 @@ const QuestionCard = React.memo(function QuestionCard({
 		if (typeof saved.confidence === "number") setConfidence(saved.confidence);
 		if (saved.thinking) setThinking(saved.thinking);
 	}, [saved, localSubmitted]);
+
+	// Restore any debounced mid-answer draft if this question is still open
+	useEffect(() => {
+		qDraftHydratedRef.current = false;
+		if (submitted || saved) {
+			qDraftHydratedRef.current = true;
+			return;
+		}
+		let cancelled = false;
+		void getQuestionDraft(messageId).then((raw) => {
+			if (cancelled) return;
+			qDraftHydratedRef.current = true;
+			if (!raw) return;
+			try {
+				const d = JSON.parse(raw) as PersistedAnswerState & { customPicked?: boolean };
+				if (Array.isArray(d.pickedIndices)) setPickedIndices(d.pickedIndices);
+				if (typeof d.dontKnow === "boolean") setDontKnow(d.dontKnow);
+				if (typeof d.customPicked === "boolean") setCustomPicked(d.customPicked);
+				if (typeof d.customText === "string") setCustomText(d.customText);
+				if (typeof d.confidence === "number") setConfidence(d.confidence);
+				if (typeof d.thinking === "string") setThinking(d.thinking);
+			} catch { /* ignore malformed draft */ }
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [messageId, submitted, saved]);
+
+	// Debounced save of in-progress QuestionCard choices, confidence & thinking
+	useEffect(() => {
+		if (!qDraftHydratedRef.current || submitted) return;
+		const hasDraft =
+			pickedIndices.length > 0 ||
+			dontKnow ||
+			customPicked ||
+			customText.length > 0 ||
+			thinking.length > 0 ||
+			confidence !== 50;
+		const nextJson = hasDraft
+			? JSON.stringify({
+					pickedIndices,
+					dontKnow,
+					customPicked,
+					customText,
+					thinking,
+					confidence,
+				})
+			: null;
+		qDraftLatestRef.current = nextJson;
+		if (qDraftTimerRef.current) clearTimeout(qDraftTimerRef.current);
+		qDraftTimerRef.current = setTimeout(() => {
+			qDraftTimerRef.current = null;
+			void setQuestionDraft(messageId, nextJson);
+		}, 300);
+	}, [messageId, submitted, pickedIndices, dontKnow, customPicked, customText, thinking, confidence]);
+
+	useEffect(() => {
+		return () => {
+			if (qDraftTimerRef.current) {
+				clearTimeout(qDraftTimerRef.current);
+				qDraftTimerRef.current = null;
+				if (!submitted) {
+					void setQuestionDraft(messageId, qDraftLatestRef.current);
+				}
+			}
+		};
+	}, [messageId, submitted]);
 
 	const toggleOption = (idx: number) => {
 		haptic.select();
@@ -405,6 +480,12 @@ const QuestionCard = React.memo(function QuestionCard({
 	const handleSubmit = () => {
 		if (!canSubmit) return;
 		haptic.tap();
+		if (qDraftTimerRef.current) {
+			clearTimeout(qDraftTimerRef.current);
+			qDraftTimerRef.current = null;
+		}
+		qDraftLatestRef.current = null;
+		void setQuestionDraft(messageId, null);
 		setLocalSubmitted(true);
 
 		const selectedLabels = pickedIndices
@@ -942,8 +1023,15 @@ export function ChatScreen({
 	const [findCursor, setFindCursor] = useState(0);
 	const [lastError, setLastError] = useState<{ message: string; retryText: string } | null>(null);
 	const [showScrollDown, setShowScrollDown] = useState(false);
+	const [draftResumed, setDraftResumed] = useState(false);
 
 	const listRef = useRef<FlatList<SyncMessage> | null>(null);
+	const draftKey = chatId ?? "__draft__";
+	const draftKeyRef = useRef(draftKey);
+	draftKeyRef.current = draftKey;
+	const inputLatestRef = useRef(input);
+	inputLatestRef.current = input;
+	const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const isNearBottomRef = useRef(true);
 	const scrollOffsetRef = useRef(0);
 	const viewportHeightRef = useRef(0);
@@ -998,6 +1086,65 @@ export function ChatScreen({
 			},
 		);
 	}, [chatId, draftKind]);
+
+	// Restore any debounced mid-prompt draft when switching into a chat (flush previous first)
+	useEffect(() => {
+		let cancelled = false;
+		const key = draftKey;
+		if (draftTimerRef.current) {
+			clearTimeout(draftTimerRef.current);
+			draftTimerRef.current = null;
+		}
+		setDraftResumed(false);
+		void getChatDraft(key).then((saved) => {
+			if (cancelled) return;
+			if (saved) {
+				setInput(saved);
+				setDraftResumed(true);
+			} else if (!sending) {
+				setInput("");
+			}
+		});
+		return () => {
+			cancelled = true;
+			if (draftTimerRef.current) {
+				clearTimeout(draftTimerRef.current);
+				draftTimerRef.current = null;
+				void setChatDraft(key, inputLatestRef.current);
+			}
+		};
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [draftKey]);
+
+	// Flush pending composer draft whenever the app moves to background or component unmounts
+	useEffect(() => {
+		const sub = AppState.addEventListener("change", (state) => {
+			if (state !== "active" && draftTimerRef.current) {
+				clearTimeout(draftTimerRef.current);
+				draftTimerRef.current = null;
+				void setChatDraft(draftKeyRef.current, inputLatestRef.current);
+			}
+		});
+		return () => {
+			sub.remove();
+			if (draftTimerRef.current) {
+				clearTimeout(draftTimerRef.current);
+				draftTimerRef.current = null;
+				void setChatDraft(draftKeyRef.current, inputLatestRef.current);
+			}
+		};
+	}, []);
+
+	const updateComposerInput = useCallback((next: string) => {
+		setInput(next);
+		if (!next) setDraftResumed(false);
+		const key = draftKeyRef.current;
+		if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+		draftTimerRef.current = setTimeout(() => {
+			draftTimerRef.current = null;
+			void setChatDraft(key, next);
+		}, 300);
+	}, []);
 
 	const handleScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
 		const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
@@ -1196,9 +1343,11 @@ export function ChatScreen({
 			if (active.id === "__draft__") {
 				const initialTitle = textToSend ? textToSend.slice(0, 42).trim() : (active.kind === "practice" ? "Practice Session" : "New Lesson");
 				active = await createChat(initialTitle, active.kind);
+				void setChatDraft("__draft__", "");
 				onCreated?.(active.id);
 				onTitleChange?.();
 			}
+			void setChatDraft(active.id, "");
 
 			const userMsg = await addMessage(active.id, {
 				role: "user",
@@ -1475,6 +1624,7 @@ export function ChatScreen({
 
 	const handleDismissQuestion = useCallback(async (messageId: string) => {
 		const dismissedJson = JSON.stringify({ dismissed: true });
+		void setQuestionDraft(messageId, null);
 		await saveMessageAnswer(messageId, dismissedJson).catch(() => {});
 		setChat((prev) =>
 			prev
@@ -1827,6 +1977,27 @@ export function ChatScreen({
 			) : (
 				/* Gemini-style clean pill composer */
 				<View style={styles.composerOuter}>
+					{draftResumed && input.trim().length > 0 && (
+						<View style={[styles.draftPillRow, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+							<Text style={{ fontSize: 11, fontWeight: "600", color: theme.textMuted, flex: 1 }}>
+								Draft restored — pick up where you left off
+							</Text>
+							<Pressable
+								onPress={() => {
+									if (draftTimerRef.current) {
+										clearTimeout(draftTimerRef.current);
+										draftTimerRef.current = null;
+									}
+									setInput("");
+									setDraftResumed(false);
+									void setChatDraft(draftKeyRef.current, "");
+								}}
+								hitSlop={8}
+							>
+								<Text style={{ fontSize: 11, fontWeight: "600", color: theme.error }}>Clear</Text>
+							</Pressable>
+						</View>
+					)}
 					{image && (
 						<View style={styles.thumbRow}>
 							<Image source={{ uri: image.uri }} style={styles.thumb} />
@@ -1852,7 +2023,7 @@ export function ChatScreen({
 						</Pressable>
 						<TextInput
 							value={input}
-							onChangeText={setInput}
+							onChangeText={updateComposerInput}
 							placeholder={isRecording ? "Listening… tap mic to stop" : transcribing ? "Transcribing…" : pdf ? "Ask about this PDF…" : image ? "Ask about this photo…" : "Ask Prove…"}
 							placeholderTextColor={isRecording ? theme.error : theme.textMuted}
 							multiline
@@ -1879,7 +2050,13 @@ export function ChatScreen({
 								onPress={() => {
 									const text = input.trim();
 									if (!text && !image && !pdf) return;
+									if (draftTimerRef.current) {
+										clearTimeout(draftTimerRef.current);
+										draftTimerRef.current = null;
+									}
 									setInput("");
+									setDraftResumed(false);
+									void setChatDraft(draftKeyRef.current, "");
 									void sendTurn(text);
 								}}
 								disabled={!input.trim() && !image && !pdf}
@@ -2077,6 +2254,7 @@ const styles = StyleSheet.create({
 	qAttachBtn: { width: 40, height: 40, borderRadius: 9, borderWidth: 1, alignItems: "center", justifyContent: "center" },
 	questionDock: { maxHeight: "54%" },
 	composerOuter: { paddingHorizontal: 14, paddingBottom: 12, paddingTop: 6, gap: 6 },
+	draftPillRow: { flexDirection: "row", alignItems: "center", borderWidth: 1, borderRadius: 9, paddingHorizontal: 10, paddingVertical: 5 },
 	pdfChip: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7 },
 	composerPill: { flexDirection: "row", alignItems: "center", borderRadius: 28, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 6, gap: 6 },
 	pillPlusBtn: { width: 36, height: 36, borderRadius: 99, alignItems: "center", justifyContent: "center" },
