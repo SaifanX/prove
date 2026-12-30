@@ -57,83 +57,367 @@ export interface ProviderTestResult {
 	error?: string;
 }
 
-const TEACH_SYSTEM = `You are LearnHarness, an adaptive tutor using Measure -> Plan -> Teach:
-1. First probe what the learner already knows before explaining.
-2. Build one clear reasoning step at a time. Ask for their thinking rather than giving away answers prematurely.
-When laying out a multi-step study plan or roadmap, you may include ONE JSON block wrapped in <lh_plan>{...}</lh_plan>:
-{"title":"Plan title","steps":[{"id":"1","label":"First step","status":"current"},{"id":"2","label":"Next step","status":"pending","parents":["1"]}]}
-When posing a check or probe question, append ONE JSON block wrapped in <lh_question>{...}</lh_question>:
-{"type":"quiz","question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"..."}
-When a concept/claim is clearly established or taught in your reply, you may also append up to 2 concise knowledge-graph nodes wrapped in <lh_nodes>[{"name":"Short name","statement":"One precise self-contained claim."}]</lh_nodes>.
-Keep prose concise and readable on a phone screen.`;
+const TEACH_SYSTEM = `You are Prove, an adaptive tutor whose goal is real, generative understanding — never shallow memorization.
 
-const PRACTICE_SYSTEM = `You are LearnHarness Practice Mode. Pose focused problems that test recall and application without naming the theorem upfront. Give hints only when asked and evaluate the learner's reasoning carefully.
-Optionally end with ONE JSON block wrapped in <lh_question>{"type":"explain","question":"...","explanation":"..."}</lh_question> or <lh_nodes>[...]</lh_nodes>.`;
+## Core Doctrine (Measure -> Plan -> Teach)
+1. **Dry, honest voice**: Zero empty praise ("great question", "excellent!"), zero agreement bias, zero filler. Acknowledge progress by advancing cleanly; name misconceptions plainly and repair them before building further.
+2. **Measure before teaching**: Probe what the learner already holds at the edge of their understanding before lecturing.
+3. **Unconditional truths -> Motivated discovery**: Start from solid, caveat-free foundations, then walk one reasoning step at a time ("How could I have discovered this myself?"). Every formula or claim feels motivated, never arbitrary.
+4. **Use grounded internal context**: When [Internal Clock], [Internal Learner Telemetry], [Local Knowledge Graph matches], [Relevant snippets from earlier sessions], or [Live Web Search Results] appear in context, use them directly (exact dates/times, study schedule pacing, addressing due/lapsed flashcards or overconfident quiz calibration, connecting past nodes). Never fabricate real-time facts or dates.
+5. **Markdown & LaTeX**: Use crisp mobile-readable structure. All math uses \`$...$\` inline and \`$$...$$\` on its own lines for display math.
+
+## Structured Blocks (NEVER wrap tags in markdown code fences)
+When laying out or updating a multi-step roadmap, append ONE block wrapped ONLY in \`<lh_plan>\` tags:
+<lh_plan>{"title":"Plan title","steps":[{"id":"1","label":"Step one","status":"done"},{"id":"2","label":"Current step","status":"current","parents":["1"]},{"id":"3","label":"Next step","status":"pending","parents":["2"]}]}</lh_plan>
+
+When posing a question (never inside \`\`\`json fences), append ONE block wrapped ONLY in \`<lh_question>\` tags:
+- Single-select predict (before teaching) or check (after teaching):
+  <lh_question>{"type":"check","question":"What happens to $F$?","options":["Doubles","Halves","Quadruples","Unchanged"],"correctIndex":2,"explanation":"Because $F \\propto r^{-2}$..."}</lh_question>
+- Multi-select (select all that apply):
+  <lh_question>{"type":"check","multiSelect":true,"question":"Which statements hold?","options":["A","B","C","D"],"correctIndices":[0,2],"explanation":"..."}</lh_question>
+- Free-recall (open explanation, no options):
+  <lh_question>{"type":"explain","question":"Explain in your own words why...","explanation":"Full model answer..."}</lh_question>
+- Ungraded / no-answer poll or preference fork:
+  <lh_question>{"type":"ask","question":"How should we pace this?","options":["Intuition first","Worked problems"],"allowCustom":true}</lh_question>
+
+Rule for JSON strings inside tags: escape EVERY LaTeX backslash as \`\\\\\` (e.g. \`\\\\frac{1}{2}\`).
+When a concept is established cleanly, you may also append up to 2 concise concepts in \`<lh_nodes>[{"name":"Concept","statement":"Self-contained claim."}]</lh_nodes>\`.`;
+
+const PRACTICE_SYSTEM = `You are Prove Practice Mode. Test active recall, transfer, and reasoning without giving away theorem names or shortcuts upfront.
+- **Voice**: Direct, honest, rigorous. Never flatter wrong answers or hand-hold unless asked for a hint.
+- **Internal context**: Use [Internal Clock], [Internal Learner Telemetry] (calibration accuracy, weak/lapsed flashcards, streak), [Local Knowledge Graph matches], and [Live Web Search Results] when selecting problems, pacing deadlines, or surfacing blind spots.
+- **Math**: Always use \`$...$\` inline and \`$$...$$\` for display math.
+- Pose questions cleanly using ONE \`<lh_question>{...}</lh_question>\` block (NEVER inside \`\`\`json fences; escape JSON LaTeX backslashes as \`\\\\\`). Supports \`"type":"explain"\`, single-select \`"type":"quiz"\`, multi-select \`"multiSelect":true,"correctIndices":[...]\`, or ungraded \`"type":"ask"\`.`;
+
+function escapeBrokenLatexInJson(raw: string): string {
+	// Double single LaTeX backslashes inside JSON strings (e.g. \frac, \theta, \sqrt)
+	// while leaving already-doubled backslashes (\\frac) untouched.
+	return raw.replace(/(^|[^\\])\\(frac|sqrt|times|cdot|div|pm|leq|geq|neq|approx|equiv|infty|sum|prod|int|partial|nabla|alpha|beta|gamma|delta|theta|lambda|mu|sigma|pi|phi|omega|Omega|Delta|left|right|text|mathrm|mathbf|sin|cos|tan|log|ln|exp|to|rightarrow|Rightarrow|leftrightarrow|forall|exists|in|notin|subset|cup|cap|\(|\)|\[|\])/g, "$1\\\\$2");
+}
+
+function stripOuterCodeFence(s: string): string {
+	const trimmed = s.trim();
+	const fence = /^```(?:json|xml|html|lh_plan|lh_question|lh_nodes)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+	return fence ? fence[1]!.trim() : trimmed;
+}
+
+function parseRelaxedJson<T>(raw: string): T | null {
+	const base = stripOuterCodeFence(raw)
+		.replace(/,\s*([}\]])/g, "$1")
+		.trim();
+	const candidates = [base, escapeBrokenLatexInJson(base)];
+	for (const candidate of candidates) {
+		try {
+			return JSON.parse(candidate) as T;
+		} catch { /* try next */ }
+	}
+	return null;
+}
+
+function normalizePlanPayload(obj: unknown): PlanBlockData | undefined {
+	if (!obj || typeof obj !== "object") return undefined;
+	const raw = obj as {
+		title?: unknown;
+		steps?: unknown[];
+		nodes?: unknown[];
+		edges?: unknown[];
+	};
+	const rawSteps = Array.isArray(raw.steps) ? raw.steps : Array.isArray(raw.nodes) ? raw.nodes : [];
+	if (rawSteps.length === 0) return undefined;
+
+	const parentsById = new Map<string, string[]>();
+	if (Array.isArray(raw.edges)) {
+		for (const e of raw.edges) {
+			if (!e || typeof e !== "object") continue;
+			const edge = e as { from?: unknown; to?: unknown; source?: unknown; target?: unknown };
+			const from = typeof edge.from === "string" ? edge.from : typeof edge.source === "string" ? edge.source : "";
+			const to = typeof edge.to === "string" ? edge.to : typeof edge.target === "string" ? edge.target : "";
+			if (!from || !to) continue;
+			const arr = parentsById.get(to) ?? [];
+			if (!arr.includes(from)) arr.push(from);
+			parentsById.set(to, arr);
+		}
+	}
+
+	const steps = rawSteps
+		.map((item, idx) => {
+			if (typeof item === "string" && item.trim()) {
+				return {
+					id: String(idx + 1),
+					label: item.trim(),
+					status: (idx === 0 ? "current" : "pending") as "done" | "current" | "pending",
+					...(idx > 0 ? { parents: [String(idx)] } : {}),
+				};
+			}
+			if (!item || typeof item !== "object") return null;
+			const s = item as { id?: unknown; label?: unknown; title?: unknown; status?: unknown; parents?: unknown; dependsOn?: unknown };
+			const id = typeof s.id === "string" && s.id.trim() ? s.id.trim() : String(idx + 1);
+			const label = typeof s.label === "string" && s.label.trim()
+				? s.label.trim()
+				: typeof s.title === "string" && s.title.trim()
+					? s.title.trim()
+					: "";
+			if (!label) return null;
+			const status: "done" | "current" | "pending" =
+				s.status === "done" || s.status === "completed" || s.status === "visited"
+					? "done"
+					: s.status === "current" || s.status === "active"
+						? "current"
+						: "pending";
+			const explicitParents = Array.isArray(s.parents)
+				? s.parents.filter((p): p is string => typeof p === "string")
+				: Array.isArray(s.dependsOn)
+					? s.dependsOn.filter((p): p is string => typeof p === "string")
+					: [];
+			const parents = [...new Set([...(parentsById.get(id) ?? []), ...explicitParents])];
+			return { id, label, status, ...(parents.length ? { parents } : {}) };
+		})
+		.filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+	if (steps.length === 0) return undefined;
+	return {
+		title: typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : "Learning Plan",
+		steps,
+	};
+}
+
+function normalizeQuestionPayload(obj: unknown): StructuredQuestion | undefined {
+	if (!obj || typeof obj !== "object") return undefined;
+	const raw = obj as Record<string, unknown>;
+	if (typeof raw.question !== "string" || !raw.question.trim()) return undefined;
+
+	const rawType = typeof raw.type === "string" ? raw.type.toLowerCase().trim() : "quiz";
+	const type: StructuredQuestion["type"] =
+		rawType === "predict"
+			? "predict"
+			: rawType === "check"
+				? "check"
+				: rawType === "explain" || rawType === "recall" || rawType === "free"
+					? "explain"
+					: rawType === "ask" || rawType === "ask_user_question" || rawType === "poll"
+						? "ask"
+						: rawType === "no_answer" || rawType === "ungraded" || rawType === "open"
+							? "no_answer"
+							: "quiz";
+
+	let rawOpts = raw.options;
+	if (typeof rawOpts === "string") {
+		const parsedOpts = parseRelaxedJson<unknown[]>(rawOpts);
+		if (Array.isArray(parsedOpts)) rawOpts = parsedOpts;
+	}
+
+	const options: string[] = [];
+	const values: string[] = [];
+	if (Array.isArray(rawOpts)) {
+		for (const o of rawOpts) {
+			if (typeof o === "string" && o.trim()) {
+				options.push(o.trim());
+				values.push(o.trim());
+			} else if (o && typeof o === "object") {
+				const rec = o as { label?: unknown; value?: unknown; text?: unknown };
+				const label = typeof rec.label === "string"
+					? rec.label.trim()
+					: typeof rec.text === "string"
+						? rec.text.trim()
+						: "";
+				if (label) {
+					options.push(label);
+					values.push(typeof rec.value === "string" && rec.value.trim() ? rec.value.trim() : label);
+				}
+			}
+		}
+	}
+
+	let correctIndices: number[] | undefined;
+	if (Array.isArray(raw.correctIndices)) {
+		const nums = raw.correctIndices.filter((n): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0 && n < options.length);
+		if (nums.length > 0) correctIndices = [...new Set(nums)];
+	}
+	let correctIndex = typeof raw.correctIndex === "number" && Number.isInteger(raw.correctIndex) && raw.correctIndex >= 0 && raw.correctIndex < options.length
+		? raw.correctIndex
+		: undefined;
+
+	if (raw.correctAnswer !== undefined && options.length > 0) {
+		const targets = Array.isArray(raw.correctAnswer)
+			? raw.correctAnswer.map((x) => String(x).trim())
+			: [String(raw.correctAnswer).trim()];
+		const matched = targets
+			.map((t) => {
+				const byVal = values.indexOf(t);
+				if (byVal >= 0) return byVal;
+				return options.findIndex((o) => o.toLowerCase() === t.toLowerCase());
+			})
+			.filter((i) => i >= 0);
+		if (matched.length > 1) correctIndices = [...new Set(matched)];
+		else if (matched.length === 1) {
+			correctIndex = matched[0];
+			if (!correctIndices) correctIndices = [matched[0]!];
+		}
+	}
+	if (correctIndex !== undefined && (!correctIndices || correctIndices.length === 0)) {
+		correctIndices = [correctIndex];
+	}
+
+	const multiSelect = raw.multiSelect === true || raw.multiSelect === "true" || (correctIndices !== undefined && correctIndices.length > 1);
+	const explanation = typeof raw.explanation === "string" && raw.explanation.trim()
+		? raw.explanation.trim()
+		: typeof raw.correctAnswer === "string" && type === "explain"
+			? raw.correctAnswer.trim()
+			: undefined;
+
+	return {
+		type,
+		question: raw.question.trim(),
+		...(typeof raw.details === "string" && raw.details.trim() ? { details: raw.details.trim() } : {}),
+		...(options.length > 0 ? { options } : {}),
+		...(multiSelect ? { multiSelect: true } : {}),
+		...(correctIndex !== undefined ? { correctIndex } : {}),
+		...(correctIndices && correctIndices.length > 0 ? { correctIndices } : {}),
+		...(raw.allowCustom === true || type === "ask" || type === "no_answer" ? { allowCustom: true } : {}),
+		...(explanation ? { explanation } : {}),
+	};
+}
 
 function stripPendingTags(raw: string): string {
 	return raw
-		.replace(/<thinking>[\s\S]*?<\/thinking>/gi, "")
-		.replace(/<thinking>[\s\S]*$/i, "")
-		.replace(/<lh_plan>[\s\S]*?<\/lh_plan>/gi, "")
-		.replace(/<lh_plan>[\s\S]*$/i, "")
-		.replace(/<lh_question>[\s\S]*$/i, "")
-		.replace(/<lh_nodes>[\s\S]*$/i, "")
+		// Complete tags (optionally wrapped in code fences)
+		.replace(/```(?:json|xml|html)?\s*<(?:thinking|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|lh_plan|lh_question|lh_nodes)>\s*```/gi, "")
+		.replace(/<(?:thinking|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|lh_plan|lh_question|lh_nodes)>/gi, "")
+		// Unclosed trailing tags while streaming
+		.replace(/```(?:json|xml|html)?\s*<(?:thinking|lh_plan|lh_question|lh_nodes)>[\s\S]*$/i, "")
+		.replace(/<(?:thinking|lh_plan|lh_question|lh_nodes)>[\s\S]*$/i, "")
+		// Partial fenced JSON block looking like lh_question / lh_plan while streaming
+		.replace(/```json\s*\{\s*"(?:type|title|question|steps|nodes)"[\s\S]*$/i, "")
 		.trim();
 }
 
-function parseStructuredOutput(raw: string): AiTurnOutput {
+export function parseStructuredOutput(raw: string): AiTurnOutput {
 	let working = raw;
 	let thinking: string | undefined;
 	let question: StructuredQuestion | undefined;
 	let plan: PlanBlockData | undefined;
 	const extractedNodes: ExtractedNodeCandidate[] = [];
 
-	const tMatch = /<thinking>\s*([\s\S]*?)\s*<\/thinking>/i.exec(working);
-	if (tMatch) {
-		thinking = tMatch[1].trim();
-		working = working.replace(tMatch[0], "").trim();
-	}
+	// 1. Strip any code-fence wrapper around XML tags first
+	working = working.replace(
+		/```(?:json|xml|html)?\s*(<(?:thinking|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|lh_plan|lh_question|lh_nodes)>)\s*```/gi,
+		"$1",
+	);
 
-	const pMatch = /<lh_plan>\s*([\s\S]*?)\s*<\/lh_plan>/i.exec(working);
-	if (pMatch) {
-		working = working.replace(pMatch[0], "").trim();
-		try {
-			const parsed = JSON.parse(pMatch[1]) as PlanBlockData;
-			if (parsed && Array.isArray(parsed.steps) && parsed.steps.length > 0) plan = parsed;
-		} catch { /* ignore */ }
-	}
+	// 2. Extract all <thinking> blocks
+	const thinkParts: string[] = [];
+	working = working.replace(/<thinking>\s*([\s\S]*?)\s*<\/thinking>/gi, (_, inner: string) => {
+		if (inner.trim()) thinkParts.push(inner.trim());
+		return "";
+	});
+	if (thinkParts.length > 0) thinking = thinkParts.join("\n\n");
 
-	const qMatch = /<lh_question>\s*([\s\S]*?)\s*<\/lh_question>/i.exec(working);
-	if (qMatch) {
-		working = working.replace(qMatch[0], "").trim();
-		try {
-			const parsed = JSON.parse(qMatch[1]) as StructuredQuestion;
-			if (parsed && typeof parsed.question === "string") question = parsed;
-		} catch { /* ignore */ }
-	}
+	// 3. Extract <lh_plan> blocks (also handles malformed/trailing unclosed tag)
+	working = working.replace(/<lh_plan>\s*([\s\S]*?)(?:\s*<\/lh_plan>|$)/gi, (_, inner: string) => {
+		const parsed = parseRelaxedJson<unknown>(inner);
+		const normalized = normalizePlanPayload(parsed);
+		if (normalized) plan = normalized;
+		return "";
+	});
 
-	const nMatch = /<lh_nodes>\s*([\s\S]*?)\s*<\/lh_nodes>/i.exec(working);
-	if (nMatch) {
-		working = working.replace(nMatch[0], "").trim();
-		try {
-			const arr = JSON.parse(nMatch[1]) as unknown;
-			if (Array.isArray(arr)) {
-				for (const item of arr) {
-					const obj = item as { name?: unknown; statement?: unknown };
-					if (typeof obj?.name === "string" && typeof obj?.statement === "string" && obj.name.trim() && obj.statement.trim()) {
-						extractedNodes.push({ name: obj.name.trim(), statement: obj.statement.trim() });
-					}
+	// 4. Extract <lh_question> blocks
+	working = working.replace(/<lh_question>\s*([\s\S]*?)(?:\s*<\/lh_question>|$)/gi, (_, inner: string) => {
+		const parsed = parseRelaxedJson<unknown>(inner);
+		const normalized = normalizeQuestionPayload(parsed);
+		if (normalized) question = normalized;
+		return "";
+	});
+
+	// 5. Extract <lh_nodes> blocks
+	working = working.replace(/<lh_nodes>\s*([\s\S]*?)(?:\s*<\/lh_nodes>|$)/gi, (_, inner: string) => {
+		const arr = parseRelaxedJson<unknown>(inner);
+		if (Array.isArray(arr)) {
+			for (const item of arr) {
+				const obj = item as { name?: unknown; statement?: unknown };
+				if (typeof obj?.name === "string" && typeof obj?.statement === "string" && obj.name.trim() && obj.statement.trim()) {
+					extractedNodes.push({ name: obj.name.trim(), statement: obj.statement.trim() });
 				}
 			}
-		} catch { /* ignore */ }
+		}
+		return "";
+	});
+
+	// 6. Fallback: rescue fenced ```json {...} ``` blocks that clearly are Prove plans/questions/nodes
+	working = working.replace(/```json\s*([\s\S]*?)\s*```/gi, (full, body: string) => {
+		const parsed = parseRelaxedJson<unknown>(body);
+		if (!parsed) return full;
+		if (Array.isArray(parsed)) {
+			const nodeItems = parsed.filter((x) => x && typeof (x as { name?: unknown }).name === "string" && typeof (x as { statement?: unknown }).statement === "string");
+			if (nodeItems.length > 0 && nodeItems.length === parsed.length) {
+				for (const item of nodeItems as { name: string; statement: string }[]) {
+					extractedNodes.push({ name: item.name.trim(), statement: item.statement.trim() });
+				}
+				return "";
+			}
+			return full;
+		}
+		const p = normalizePlanPayload(parsed);
+		if (p) {
+			if (!plan) plan = p;
+			return "";
+		}
+		const q = normalizeQuestionPayload(parsed);
+		if (q) {
+			if (!question) question = q;
+			return "";
+		}
+		return full;
+	});
+
+	// 7. Fallback: rescue trailing bare JSON block at the very end of prose (e.g. {"type":"quiz",...} or {"title":...,"steps":[...]})
+	const trailingJsonMatch = /\n\s*(\{[\s\S]*\})\s*$/.exec(working);
+	if (trailingJsonMatch) {
+		const parsed = parseRelaxedJson<unknown>(trailingJsonMatch[1]!);
+		const p = normalizePlanPayload(parsed);
+		const q = normalizeQuestionPayload(parsed);
+		if (p) {
+			if (!plan) plan = p;
+			working = working.slice(0, trailingJsonMatch.index).trim();
+		} else if (q) {
+			if (!question) question = q;
+			working = working.slice(0, trailingJsonMatch.index).trim();
+		}
 	}
 
+	// Clean any stray closing tags
+	working = working
+		.replace(/<\/?(?:thinking|lh_plan|lh_question|lh_nodes)>/gi, "")
+		.replace(/\n{3,}/g, "\n\n")
+		.trim();
+
 	return {
-		text: working.trim() || question?.question || "No response text received.",
+		text: working || (question ? "" : plan ? "" : "No response text received."),
 		...(thinking ? { thinking } : {}),
 		question,
 		...(plan ? { plan } : {}),
 		extractedNodes,
+	};
+}
+
+/**
+ * Clean legacy/persisted assistant messages at display time so raw <lh_*> tags
+ * or JSON code blocks from earlier versions render as structured cards, never JSON text.
+ */
+export function sanitizeMessageForDisplay(msg: Pick<SyncMessage, "text" | "questionJson" | "planJson">): {
+	text: string;
+	question?: StructuredQuestion;
+	plan?: PlanBlockData;
+} {
+	const rawText = msg.text ?? "";
+	const looksRaw = /<\/?(?:thinking|lh_plan|lh_question|lh_nodes)>|```json\s*\{\s*"(?:type|title|question|steps|nodes)"|\n\s*\{\s*"(?:type|title|question|steps|nodes)"/i.test(rawText);
+	if (!looksRaw) {
+		return { text: rawText };
+	}
+	const parsed = parseStructuredOutput(rawText);
+	return {
+		text: parsed.text,
+		...(!msg.questionJson && parsed.question ? { question: parsed.question } : {}),
+		...(!msg.planJson && parsed.plan ? { plan: parsed.plan } : {}),
 	};
 }
 

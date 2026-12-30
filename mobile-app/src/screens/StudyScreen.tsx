@@ -130,7 +130,7 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 			notifIdRef.current = await Notifications.scheduleNotificationAsync({
 				content: {
 					title: preset === "break5" ? "Break over" : "Focus block complete",
-					body: preset === "break5" ? "Ready for your next block." : "Logged to your LearnHarness streak.",
+					body: preset === "break5" ? "Ready for your next block." : "Logged to your Prove streak.",
 				},
 				trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: new Date(target) },
 			});
@@ -226,7 +226,7 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 		}
 		const id = await Notifications.scheduleNotificationAsync({
 			content: {
-				title: "LearnHarness Study Reminder",
+				title: "Prove Study Reminder",
 				body:
 					stats.streak > 1
 						? `Keep your ${stats.streak}-day streak alive with a quick 5m sprint.`

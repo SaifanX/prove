@@ -138,16 +138,51 @@ function extractMessageParts(msg: LhMessage): { text: string; questionJson?: str
 				if (normalized) planJson = normalized;
 			} else if ((part.name === "quiz" || part.name === "probe" || part.name === "ask_user_question" || part.name === "explain" || part.name === "recall") && typeof args.question === "string") {
 				const rawOpts = Array.isArray(args.options) ? args.options : undefined;
+				const optionValues = rawOpts?.map((o) => {
+					if (typeof o === "string") return o;
+					const obj = o as { label?: unknown; value?: unknown };
+					return String(obj?.value ?? obj?.label ?? "");
+				});
 				const options = rawOpts?.map((o) => (typeof o === "string" ? o : String((o as { label?: unknown })?.label ?? ""))).filter(Boolean);
-				const correctIndex = options && typeof args.correctAnswer === "string"
-					? Math.max(0, options.indexOf(args.correctAnswer))
-					: undefined;
+				let correctIndices: number[] | undefined;
+				if (options && optionValues && args.correctAnswer !== undefined) {
+					const targets = Array.isArray(args.correctAnswer)
+						? args.correctAnswer.map((x) => String(x))
+						: [String(args.correctAnswer)];
+					const matched = targets
+						.map((t) => {
+							const byVal = optionValues.indexOf(t);
+							return byVal >= 0 ? byVal : options.indexOf(t);
+						})
+						.filter((idx) => idx >= 0);
+					if (matched.length > 0) correctIndices = [...new Set(matched)];
+				}
+				const correctIndex = correctIndices?.length ? correctIndices[0] : undefined;
+				const multiSelect = args.multiSelect === true || (correctIndices !== undefined && correctIndices.length > 1);
+				const qType = part.name === "explain" || part.name === "recall"
+					? "explain"
+					: part.name === "ask_user_question"
+						? "ask"
+						: args.type === "predict"
+							? "predict"
+							: args.type === "check"
+								? "check"
+								: "quiz";
+				const explanation = typeof args.explanation === "string"
+					? args.explanation
+					: typeof args.correctAnswer === "string" && qType === "explain"
+						? args.correctAnswer
+						: undefined;
 				questionJson = JSON.stringify({
-					type: part.name === "explain" || part.name === "recall" ? "explain" : part.name === "ask_user_question" ? "ask" : "quiz",
+					type: qType,
 					question: args.question,
+					...(typeof args.details === "string" && args.details ? { details: args.details } : {}),
 					...(options?.length ? { options } : {}),
+					...(multiSelect ? { multiSelect: true } : {}),
 					...(correctIndex !== undefined && correctIndex >= 0 ? { correctIndex } : {}),
-					...(typeof args.explanation === "string" ? { explanation: args.explanation } : {}),
+					...(correctIndices?.length ? { correctIndices } : {}),
+					...(qType === "ask" ? { allowCustom: true } : {}),
+					...(explanation ? { explanation } : {}),
 				});
 			}
 		}

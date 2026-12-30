@@ -1,24 +1,55 @@
 import React, { useMemo, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import Svg, { G, Path, Rect, Text as SvgText } from "react-native-svg";
-import { Maximize2, X } from "lucide-react-native";
+import Svg, { G, Path, Polygon, Rect, Text as SvgText, TSpan } from "react-native-svg";
+import { Check, CircleDot, ListOrdered, Maximize2, Waypoints, X } from "lucide-react-native";
 import { useTheme } from "../theme/themes";
 import { FONT } from "../theme/typography";
 import type { PlanBlockData, PlanStepNode } from "../types";
 
 interface LaidOutNode {
 	node: PlanStepNode;
+	index: number;
 	x: number;
 	y: number;
 	w: number;
 	h: number;
 }
 
+function wrapLabel(text: string, maxChars = 19): [string, string?] {
+	const clean = text.replace(/\s+/g, " ").trim();
+	if (clean.length <= maxChars) return [clean];
+	const words = clean.split(" ");
+	let line1 = "";
+	let idx = 0;
+	while (idx < words.length) {
+		const w = words[idx]!;
+		const candidate = line1 ? `${line1} ${w}` : w;
+		if (candidate.length <= maxChars || !line1) {
+			line1 = candidate;
+			idx += 1;
+		} else {
+			break;
+		}
+	}
+	const rest = words.slice(idx).join(" ").trim();
+	if (!rest) return [line1.slice(0, maxChars)];
+	const line2 = rest.length > maxChars ? `${rest.slice(0, maxChars - 1)}…` : rest;
+	return [line1, line2];
+}
+
 function layoutPlanDag(steps: readonly PlanStepNode[]) {
-	if (steps.length === 0) return { items: [] as LaidOutNode[], edges: [] as { from: LaidOutNode; to: LaidOutNode }[], width: 320, height: 120 };
+	if (steps.length === 0) {
+		return {
+			items: [] as LaidOutNode[],
+			edges: [] as { from: LaidOutNode; to: LaidOutNode }[],
+			width: 300,
+			height: 110,
+		};
+	}
 
 	const byId = new Map(steps.map((s) => [s.id, s]));
+	const indexById = new Map(steps.map((s, i) => [s.id, i + 1]));
 	const depth = new Map<string, number>();
 
 	for (const s of steps) depth.set(s.id, 0);
@@ -45,15 +76,15 @@ function layoutPlanDag(steps: readonly PlanStepNode[]) {
 	}
 
 	const sortedLayers = [...layers.entries()].sort((a, b) => a[0] - b[0]);
-	const boxW = 144;
-	const boxH = 38;
+	const boxW = 156;
+	const boxH = 48;
 	const colGap = 16;
 	const rowGap = 28;
-	const padX = 14;
-	const padY = 14;
+	const padX = 12;
+	const padY = 12;
 
 	const maxCols = Math.max(1, ...sortedLayers.map(([, arr]) => arr.length));
-	const totalW = Math.max(300, maxCols * boxW + (maxCols - 1) * colGap + padX * 2);
+	const totalW = Math.max(296, maxCols * boxW + (maxCols - 1) * colGap + padX * 2);
 	const totalH = sortedLayers.length * boxH + (sortedLayers.length - 1) * rowGap + padY * 2;
 
 	const placedMap = new Map<string, LaidOutNode>();
@@ -66,6 +97,7 @@ function layoutPlanDag(steps: readonly PlanStepNode[]) {
 		arr.forEach((node, ci) => {
 			const placed: LaidOutNode = {
 				node,
+				index: indexById.get(node.id) ?? items.length + 1,
 				x: startX + ci * (boxW + colGap),
 				y,
 				w: boxW,
@@ -92,8 +124,11 @@ function layoutPlanDag(steps: readonly PlanStepNode[]) {
 export const PlanGraphBlock = React.memo(function PlanGraphBlock({ plan }: { plan: PlanBlockData }) {
 	const { theme } = useTheme();
 	const [expanded, setExpanded] = useState(false);
+	const [mode, setMode] = useState<"steps" | "map">("map");
 
-	const layout = useMemo(() => layoutPlanDag(plan.steps ?? []), [plan.steps]);
+	const steps = plan.steps ?? [];
+	const doneCount = useMemo(() => steps.filter((s) => s.status === "done").length, [steps]);
+	const layout = useMemo(() => layoutPlanDag(steps), [steps]);
 	if (layout.items.length === 0) return null;
 
 	const renderSvg = (scale = 1) => (
@@ -107,26 +142,31 @@ export const PlanGraphBlock = React.memo(function PlanGraphBlock({ plan }: { pla
 					const x1 = from.x + from.w / 2;
 					const y1 = from.y + from.h;
 					const x2 = to.x + to.w / 2;
-					const y2 = to.y;
+					const y2 = to.y - 4;
 					const midY = (y1 + y2) / 2;
 					return (
-						<Path
-							key={idx}
-							d={`M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`}
-							stroke={theme.border}
-							strokeWidth={1.4}
-							fill="none"
-						/>
+						<G key={idx}>
+							<Path
+								d={`M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`}
+								stroke={theme.border}
+								strokeWidth={1.5}
+								fill="none"
+							/>
+							<Polygon
+								points={`${x2},${to.y} ${x2 - 4},${to.y - 6} ${x2 + 4},${to.y - 6}`}
+								fill={theme.border}
+							/>
+						</G>
 					);
 				})}
-				{layout.items.map(({ node, x, y, w, h }) => {
+				{layout.items.map(({ node, index, x, y, w, h }) => {
 					const status = node.status ?? "pending";
 					const isCurrent = status === "current";
 					const isDone = status === "done";
 					const fill = isCurrent ? theme.primaryBg : isDone ? theme.surfaceAlt : theme.surface;
 					const stroke = isCurrent ? theme.text : isDone ? theme.success : theme.border;
 					const labelColor = isCurrent ? theme.primaryFg : isDone ? theme.text : theme.textMuted;
-					const short = node.label.length > 20 ? `${node.label.slice(0, 19)}…` : node.label;
+					const [line1, line2] = wrapLabel(`${index}. ${node.label}`, 20);
 					return (
 						<G key={node.id}>
 							<Rect
@@ -134,20 +174,21 @@ export const PlanGraphBlock = React.memo(function PlanGraphBlock({ plan }: { pla
 								y={y}
 								width={w}
 								height={h}
-								rx={9}
+								rx={10}
 								fill={fill}
 								stroke={stroke}
-								strokeWidth={isCurrent ? 1.5 : 1}
+								strokeWidth={isCurrent ? 1.6 : 1}
 							/>
 							<SvgText
 								x={x + w / 2}
-								y={y + h / 2 + 4}
-								fontSize={11}
+								y={line2 ? y + 20 : y + 28}
+								fontSize={10.5}
 								fontWeight={isCurrent ? "700" : "500"}
 								fill={labelColor}
 								textAnchor="middle"
 							>
-								{short}
+								<TSpan x={x + w / 2}>{line1}</TSpan>
+								{line2 ? <TSpan x={x + w / 2} dy={13}>{line2}</TSpan> : null}
 							</SvgText>
 						</G>
 					);
@@ -158,20 +199,91 @@ export const PlanGraphBlock = React.memo(function PlanGraphBlock({ plan }: { pla
 
 	return (
 		<>
-			<Pressable
-				onPress={() => setExpanded(true)}
-				style={[styles.wrap, { borderColor: theme.hairline, backgroundColor: theme.surface }]}
-			>
+			<View style={[styles.wrap, { borderColor: theme.hairline, backgroundColor: theme.surface }]}>
 				<View style={styles.header}>
-					<Text style={[styles.title, { color: theme.textMuted }]} numberOfLines={1}>
-						{plan.title || "Learning Plan"}
-					</Text>
-					<Maximize2 color={theme.textMuted} size={13} />
+					<View style={{ flex: 1, gap: 2 }}>
+						<Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
+							{plan.title || "Learning Plan"}
+						</Text>
+						<Text style={[styles.subMeta, { color: theme.textMuted }]}>
+							{`${doneCount}/${steps.length} done`}
+						</Text>
+					</View>
+					<View style={styles.headerActions}>
+						<Pressable
+							onPress={() => setMode((m) => (m === "map" ? "steps" : "map"))}
+							hitSlop={8}
+							style={[styles.modePill, { borderColor: theme.hairline, backgroundColor: theme.background }]}
+						>
+							{mode === "map" ? (
+								<ListOrdered color={theme.textMuted} size={12} />
+							) : (
+								<Waypoints color={theme.textMuted} size={12} />
+							)}
+							<Text style={{ fontSize: 10, fontWeight: "600", color: theme.textMuted }}>
+								{mode === "map" ? "Steps" : "Map"}
+							</Text>
+						</Pressable>
+						<Pressable
+							onPress={() => setExpanded(true)}
+							hitSlop={8}
+							style={[styles.expandBtn, { borderColor: theme.hairline, backgroundColor: theme.background }]}
+						>
+							<Maximize2 color={theme.textMuted} size={12} />
+						</Pressable>
+					</View>
 				</View>
-				<ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 6 }}>
-					{renderSvg(0.9)}
-				</ScrollView>
-			</Pressable>
+
+				{mode === "map" ? (
+					<ScrollView
+						horizontal
+						showsHorizontalScrollIndicator={false}
+						contentContainerStyle={{ paddingBottom: 4, flexGrow: 1, justifyContent: "center" }}
+					>
+						<Pressable onPress={() => setExpanded(true)}>{renderSvg(0.92)}</Pressable>
+					</ScrollView>
+				) : (
+					<View style={{ gap: 6, paddingTop: 2 }}>
+						{steps.map((s, idx) => {
+							const st = s.status ?? "pending";
+							const isCurrent = st === "current";
+							const isDone = st === "done";
+							return (
+								<View
+									key={s.id}
+									style={[
+										styles.compactStep,
+										{
+											borderColor: isCurrent ? theme.text : theme.hairline,
+											backgroundColor: isCurrent ? theme.surfaceAlt : theme.background,
+										},
+									]}
+								>
+									{isDone ? (
+										<Check color={theme.success} size={13} />
+									) : isCurrent ? (
+										<CircleDot color={theme.text} size={13} />
+									) : (
+										<Text style={{ fontFamily: FONT.mono, fontSize: 10, color: theme.textMuted, minWidth: 14 }}>
+											{idx + 1}
+										</Text>
+									)}
+									<Text
+										style={{
+											flex: 1,
+											fontSize: 13,
+											fontWeight: isCurrent ? "600" : "400",
+											color: isDone || isCurrent ? theme.text : theme.textMuted,
+										}}
+									>
+										{s.label}
+									</Text>
+								</View>
+							);
+						})}
+					</View>
+				)}
+			</View>
 
 			<Modal visible={expanded} animationType="fade" onRequestClose={() => setExpanded(false)}>
 				<SafeAreaView style={{ flex: 1, backgroundColor: theme.background }} edges={["top", "bottom"]}>
@@ -184,14 +296,21 @@ export const PlanGraphBlock = React.memo(function PlanGraphBlock({ plan }: { pla
 						</Pressable>
 					</View>
 					<ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16 }}>
-						<ScrollView horizontal showsHorizontalScrollIndicator={false}>
-							{renderSvg(1.1)}
+						<ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexGrow: 1, justifyContent: "center" }}>
+							{renderSvg(1.05)}
 						</ScrollView>
 						<View style={{ marginTop: 18, gap: 8 }}>
-							{plan.steps.map((s) => (
+							{steps.map((s, idx) => (
 								<View key={s.id} style={[styles.stepRow, { borderColor: theme.hairline, backgroundColor: theme.surface }]}>
-									<Text style={{ fontFamily: FONT.mono, fontSize: 10, fontWeight: "700", color: s.status === "done" ? theme.success : s.status === "current" ? theme.accent : theme.textMuted }}>
-										{(s.status ?? "pending").toUpperCase()}
+									<Text
+										style={{
+											fontFamily: FONT.mono,
+											fontSize: 10,
+											fontWeight: "700",
+											color: s.status === "done" ? theme.success : s.status === "current" ? theme.accent : theme.textMuted,
+										}}
+									>
+										{`${idx + 1}. ${(s.status ?? "pending").toUpperCase()}`}
 									</Text>
 									<Text style={{ flex: 1, color: theme.text, fontSize: 14 }}>{s.label}</Text>
 								</View>
@@ -205,9 +324,14 @@ export const PlanGraphBlock = React.memo(function PlanGraphBlock({ plan }: { pla
 });
 
 const styles = StyleSheet.create({
-	wrap: { borderWidth: 1, borderRadius: 12, padding: 10, marginVertical: 6, gap: 4 },
-	header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 4 },
-	title: { fontFamily: FONT.mono, fontSize: 10, fontWeight: "600", letterSpacing: 0.8 },
+	wrap: { borderWidth: 1, borderRadius: 12, padding: 10, marginVertical: 6, gap: 8 },
+	header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, paddingHorizontal: 2 },
+	headerActions: { flexDirection: "row", alignItems: "center", gap: 6 },
+	modePill: { flexDirection: "row", alignItems: "center", gap: 4, borderWidth: 1, borderRadius: 7, paddingHorizontal: 7, paddingVertical: 4 },
+	expandBtn: { borderWidth: 1, borderRadius: 7, padding: 5 },
+	title: { fontSize: 13, fontWeight: "600" },
+	subMeta: { fontFamily: FONT.mono, fontSize: 10, letterSpacing: 0.5 },
+	compactStep: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7 },
 	modalBar: { height: 52, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, borderBottomWidth: 1 },
 	modalTitle: { fontFamily: FONT.display, fontSize: 18, fontWeight: "600", flex: 1 },
 	stepRow: { flexDirection: "row", alignItems: "center", gap: 10, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10 },

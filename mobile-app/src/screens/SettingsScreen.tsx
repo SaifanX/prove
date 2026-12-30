@@ -1048,7 +1048,7 @@ export function SettingsScreen({
 									}
 									await Notifications.scheduleNotificationAsync({
 										content: {
-											title: "LearnHarness Test",
+											title: "Prove Test",
 											body: "Notifications are working on this phone.",
 										},
 										trigger: null,

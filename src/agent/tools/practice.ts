@@ -22,6 +22,7 @@ import { readTool } from "./read.ts";
 import { lsTool } from "./ls.ts";
 import { findTool } from "./find.ts";
 import { grepTool } from "./grep.ts";
+import { datetimeTool } from "./datetime.ts";
 import { jobTools, type JobToolContext } from "./jobs.ts";
 import { proberGraphTools, type GraphToolContext } from "./graph.ts";
 import { createShowImageTool } from "./show-image.ts";
@@ -247,6 +248,7 @@ export function practiceTools(ctx: PracticeToolContext, gate: PracticeGate = cre
 	return healToolRecord({
 		problem: problemTool(gate, ctx.graphNodes, targets),
 		conclude: concludeTool(gate),
+		get_current_datetime: datetimeTool,
 		read: readTool,
 		ls: lsTool,
 		find: findTool,

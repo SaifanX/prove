@@ -3,6 +3,7 @@ import {
 	ActivityIndicator,
 	FlatList,
 	Image,
+	Keyboard,
 	KeyboardAvoidingView,
 	Modal,
 	Platform,
@@ -13,6 +14,7 @@ import {
 	Text,
 	TextInput,
 	View,
+	type LayoutChangeEvent,
 	type NativeScrollEvent,
 	type NativeSyntheticEvent,
 } from "react-native";
@@ -24,6 +26,7 @@ import {
 	ArrowDown,
 	ArrowUp,
 	BookmarkPlus,
+	Check,
 	ChevronDown,
 	ChevronRight,
 	Copy,
@@ -50,10 +53,17 @@ import {
 	makeId,
 	renameChat,
 	saveFlashcard,
+	saveMessageAnswer,
 	togglePinChat,
 	upsertGraphNode,
 } from "../db/store";
-import { callAiProvider, estimateChatCost, getActiveModelLabel, getModelSpecs } from "../ai/providers";
+import {
+	callAiProvider,
+	estimateChatCost,
+	getActiveModelLabel,
+	getModelSpecs,
+	sanitizeMessageForDisplay,
+} from "../ai/providers";
 import { buildToolContext } from "../ai/tools";
 import { transcribeAudioFile } from "../lib/voice";
 import { scheduleCloudSync } from "../lib/convex-auth";
@@ -65,23 +75,91 @@ import { MarkdownText } from "../components/MarkdownText";
 import { ChatModelDrawer } from "../components/ChatModelDrawer";
 import { PlanGraphBlock } from "../components/PlanGraphBlock";
 import { SafeAreaView } from "react-native-safe-area-context";
-import type { PlanBlockData, ProviderConfig, StructuredQuestion, SyncChat, SyncMessage, ThinkingLevel } from "../types";
+import type { PlanBlockData, ProviderConfig, QuestionOptionItem, StructuredQuestion, SyncChat, SyncMessage, ThinkingLevel } from "../types";
 
 const CONFIDENCE_STOPS = [0, 25, 50, 75, 100] as const;
+const OPTION_LETTERS = "ABCDEFGHIJ";
+
+interface PersistedAnswerState {
+	pickedIndices?: number[];
+	dontKnow?: boolean;
+	customText?: string;
+	thinking?: string;
+	confidence?: number;
+	dismissed?: boolean;
+}
+
+function parseSavedAnswer(raw?: string): PersistedAnswerState | null {
+	if (!raw) return null;
+	try {
+		return JSON.parse(raw) as PersistedAnswerState;
+	} catch {
+		return null;
+	}
+}
+
+function normalizeQuestionOptions(opts?: StructuredQuestion["options"]): QuestionOptionItem[] {
+	if (!Array.isArray(opts)) return [];
+	const out: QuestionOptionItem[] = [];
+	for (const o of opts) {
+		if (typeof o === "string") {
+			const clean = o.trim();
+			if (clean) out.push({ label: clean, value: clean });
+		} else if (o && typeof o === "object") {
+			const label = typeof o.label === "string" ? o.label.trim() : "";
+			if (label) {
+				out.push({
+					label,
+					value: typeof o.value === "string" && o.value.trim() ? o.value.trim() : label,
+					description: typeof o.description === "string" ? o.description.trim() : undefined,
+				});
+			}
+		}
+	}
+	return out;
+}
+
+function resolveCorrectIndices(q: StructuredQuestion, options: QuestionOptionItem[]): number[] {
+	const out = new Set<number>();
+	if (Array.isArray(q.correctIndices)) {
+		for (const i of q.correctIndices) {
+			if (Number.isInteger(i) && i >= 0 && i < options.length) out.add(i);
+		}
+	}
+	if (typeof q.correctIndex === "number" && Number.isInteger(q.correctIndex) && q.correctIndex >= 0 && q.correctIndex < options.length) {
+		out.add(q.correctIndex);
+	}
+	if (out.size === 0 && q.correctAnswer !== undefined && options.length > 0) {
+		const targets = Array.isArray(q.correctAnswer)
+			? q.correctAnswer.map((x) => String(x).trim())
+			: [String(q.correctAnswer).trim()];
+		for (const t of targets) {
+			const idx = options.findIndex((o) => o.value === t || o.label.toLowerCase() === t.toLowerCase());
+			if (idx >= 0) out.add(idx);
+		}
+	}
+	return [...out].sort((a, b) => a - b);
+}
 
 const QuestionCard = React.memo(function QuestionCard({
+	messageId,
 	q,
 	alreadyAnswered,
+	savedAnswerRaw,
 	onSubmitAnswer,
+	onDismissQuestion,
 	onQuickSaveCard,
 	onAttachInQuestion,
 	attachedImageUri,
 	onClearAttachedImage,
 	disabled,
 }: {
+	messageId: string;
 	q: StructuredQuestion;
 	alreadyAnswered: boolean;
-	onSubmitAnswer: (summary: string, thinking?: string, confidence?: number) => void;
+	savedAnswerRaw?: string;
+	onSubmitAnswer: (messageId: string, summary: string, answerStateJson: string, thinking?: string, confidence?: number) => void;
+	onDismissQuestion?: (messageId: string) => void;
 	onQuickSaveCard: (front: string, back: string) => void;
 	onAttachInQuestion?: () => void;
 	attachedImageUri?: string | null;
@@ -89,43 +167,140 @@ const QuestionCard = React.memo(function QuestionCard({
 	disabled: boolean;
 }) {
 	const { theme } = useTheme();
-	const [picked, setPicked] = useState<number | null>(null);
-	const [dontKnow, setDontKnow] = useState(false);
-	const [confidence, setConfidence] = useState<number>(50);
-	const [thinking, setThinking] = useState("");
+	const saved = useMemo(() => parseSavedAnswer(savedAnswerRaw), [savedAnswerRaw]);
+	const options = useMemo(() => normalizeQuestionOptions(q.options), [q.options]);
+	const correctIndices = useMemo(() => resolveCorrectIndices(q, options), [q, options]);
+	const correctSet = useMemo(() => new Set(correctIndices), [correctIndices]);
+
+	const isUngraded = q.type === "ask" || q.type === "no_answer";
+	const isMulti = !isUngraded ? Boolean(q.multiSelect || correctIndices.length > 1) : Boolean(q.multiSelect);
+	const isExplainOnly = q.type === "explain" || (options.length === 0 && !q.allowCustom);
+	const showCustomRow = !isExplainOnly && (isUngraded || Boolean(q.allowCustom));
+
+	const [pickedIndices, setPickedIndices] = useState<number[]>(() => saved?.pickedIndices ?? []);
+	const [dontKnow, setDontKnow] = useState<boolean>(() => Boolean(saved?.dontKnow));
+	const [customPicked, setCustomPicked] = useState<boolean>(() => Boolean(saved?.customText));
+	const [customText, setCustomText] = useState<string>(() => saved?.customText ?? "");
+	const [confidence, setConfidence] = useState<number>(() => saved?.confidence ?? 50);
+	const [thinking, setThinking] = useState<string>(() => saved?.thinking ?? "");
 	const [localSubmitted, setLocalSubmitted] = useState(false);
 	const [savedCard, setSavedCard] = useState(false);
-	const submitted = alreadyAnswered || localSubmitted;
 
-	const canSubmit = !disabled && !submitted && (dontKnow || picked !== null || Boolean(attachedImageUri) || (!q.options?.length && thinking.trim().length > 0));
+	const dismissed = Boolean(saved?.dismissed);
+	const submitted = alreadyAnswered || localSubmitted || dismissed;
+
+	const toggleOption = (idx: number) => {
+		haptic.select();
+		setDontKnow(false);
+		if (isMulti) {
+			setPickedIndices((prev) =>
+				prev.includes(idx) ? prev.filter((x) => x !== idx) : [...prev, idx].sort((a, b) => a - b),
+			);
+		} else {
+			setCustomPicked(false);
+			setPickedIndices([idx]);
+		}
+	};
+
+	const canSubmit =
+		!disabled &&
+		!submitted &&
+		(dontKnow ||
+			pickedIndices.length > 0 ||
+			(customPicked && customText.trim().length > 0) ||
+			Boolean(attachedImageUri) ||
+			(options.length === 0 && thinking.trim().length > 0));
 
 	const handleSubmit = () => {
 		if (!canSubmit) return;
+		haptic.tap();
 		setLocalSubmitted(true);
-		const chosen = dontKnow
+
+		const selectedLabels = pickedIndices
+			.map((idx) => options[idx]?.label)
+			.filter((x): x is string => Boolean(x));
+		if (customPicked && customText.trim()) {
+			selectedLabels.push(customText.trim());
+		}
+
+		const chosenSummary = dontKnow
 			? "I don't know"
-			: picked !== null && q.options?.[picked]
-				? q.options[picked]!
+			: selectedLabels.length > 0
+				? selectedLabels.join(", ")
 				: thinking.trim();
-		if (q.correctIndex !== undefined) {
-			const isCorrect = !dontKnow && picked === q.correctIndex;
+
+		if (!isUngraded && correctIndices.length > 0) {
+			const isCorrect =
+				!dontKnow &&
+				pickedIndices.length === correctSet.size &&
+				pickedIndices.every((idx) => correctSet.has(idx));
 			void logCalibration(dontKnow ? 0 : confidence, isCorrect);
 		}
-		const text = dontKnow ? "I don't know." : `Answer: ${chosen}`;
-		onSubmitAnswer(text, thinking.trim() || undefined, dontKnow ? undefined : confidence);
+
+		const statePayload: PersistedAnswerState = {
+			pickedIndices,
+			dontKnow,
+			...(customPicked && customText.trim() ? { customText: customText.trim() } : {}),
+			...(thinking.trim() ? { thinking: thinking.trim() } : {}),
+			...(!isUngraded && !dontKnow ? { confidence } : {}),
+		};
+		const messageText = dontKnow ? "I don't know." : `Answer: ${chosenSummary}`;
+		onSubmitAnswer(
+			messageId,
+			messageText,
+			JSON.stringify(statePayload),
+			thinking.trim() || undefined,
+			!isUngraded && !dontKnow ? confidence : undefined,
+		);
 	};
+
+	const badgeText = (() => {
+		const head =
+			q.type === "predict"
+				? "PREDICTION"
+				: q.type === "check"
+					? "CHECK"
+					: q.type === "explain"
+						? "EXPLAIN"
+						: isUngraded
+							? "QUESTION"
+							: "QUIZ";
+		const tags = [head];
+		if (isMulti && options.length > 0) tags.push("SELECT ALL THAT APPLY");
+		else if (isUngraded) tags.push("OPEN");
+		if (dismissed) tags.push("DISMISSED");
+		else if (submitted) tags.push("ANSWERED");
+		return tags.join(" · ");
+	})();
 
 	return (
 		<View style={[styles.qCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-			<Text style={[styles.qLabel, { color: theme.textMuted }]}>
-				{q.type.toUpperCase()}{submitted ? " · ANSWERED" : ""}
-			</Text>
-			<MarkdownText content={q.question} inlineOnly textStyle={styles.qText} />
+			<View style={styles.qHeaderRow}>
+				<Text style={[styles.qLabel, { color: theme.textMuted, flex: 1 }]}>{badgeText}</Text>
+				{!submitted && onDismissQuestion && (
+					<Pressable
+						onPress={() => {
+							haptic.tap();
+							onDismissQuestion(messageId);
+						}}
+						hitSlop={8}
+						style={[styles.qDismissBtn, { borderColor: theme.hairline, backgroundColor: theme.background }]}
+					>
+						<X color={theme.textMuted} size={12} />
+						<Text style={{ fontSize: 11, fontWeight: "600", color: theme.textMuted }}>Dismiss</Text>
+					</Pressable>
+				)}
+			</View>
 
-			{q.options?.map((opt, idx) => {
-				const selected = !dontKnow && picked === idx;
-				const isCorrect = q.correctIndex === idx;
-				const showVerdict = submitted && q.correctIndex !== undefined;
+			<MarkdownText content={q.question} inlineOnly textStyle={styles.qText} />
+			{q.details ? (
+				<Text style={{ fontSize: 12, lineHeight: 17, color: theme.textMuted }}>{q.details}</Text>
+			) : null}
+
+			{options.map((opt, idx) => {
+				const selected = !dontKnow && pickedIndices.includes(idx);
+				const isCorrect = correctSet.has(idx);
+				const showVerdict = submitted && !dismissed && !isUngraded && correctIndices.length > 0;
 				const borderColor = showVerdict && isCorrect
 					? theme.success
 					: showVerdict && selected && !isCorrect
@@ -133,26 +308,100 @@ const QuestionCard = React.memo(function QuestionCard({
 						: selected
 							? theme.text
 							: theme.hairline;
+				const letter = !isMulti ? (OPTION_LETTERS[idx] ?? String(idx + 1)) : undefined;
 				return (
 					<Pressable
 						key={idx}
 						disabled={submitted}
-						onPress={() => {
-							setDontKnow(false);
-							setPicked(idx);
-						}}
-						style={[styles.qOption, { borderColor, backgroundColor: selected ? theme.surfaceAlt : theme.background }]}
+						onPress={() => toggleOption(idx)}
+						style={[
+							styles.qOption,
+							{ borderColor, backgroundColor: selected ? theme.surfaceAlt : theme.background },
+						]}
 					>
-						<MarkdownText content={opt} inlineOnly textStyle={styles.qOptionText} />
+						<View style={styles.qOptionRow}>
+							<View
+								style={[
+									styles.qMark,
+									isMulti ? styles.qMarkSquare : styles.qMarkRound,
+									{
+										borderColor: selected ? theme.text : theme.border,
+										backgroundColor: selected ? theme.primaryBg : "transparent",
+									},
+								]}
+							>
+								{isMulti ? (
+									selected ? <Check color={theme.primaryFg} size={12} /> : null
+								) : (
+									<Text style={{ fontSize: 10, fontWeight: "700", color: selected ? theme.primaryFg : theme.textMuted }}>
+										{letter}
+									</Text>
+								)}
+							</View>
+							<View style={{ flex: 1 }}>
+								<MarkdownText content={opt.label} inlineOnly textStyle={styles.qOptionText} />
+								{opt.description ? (
+									<Text style={{ fontSize: 12, color: theme.textMuted, marginTop: 2 }}>{opt.description}</Text>
+								) : null}
+							</View>
+						</View>
 					</Pressable>
 				);
 			})}
 
-			{!submitted && q.options && q.options.length > 0 && (
+			{!submitted && showCustomRow && (
 				<Pressable
 					onPress={() => {
+						haptic.select();
+						setCustomPicked((v) => !v);
+						if (!isMulti) setPickedIndices([]);
+					}}
+					style={[
+						styles.qOption,
+						{
+							borderStyle: "dashed",
+							borderColor: customPicked ? theme.text : theme.hairline,
+							backgroundColor: customPicked ? theme.surfaceAlt : "transparent",
+						},
+					]}
+				>
+					<View style={styles.qOptionRow}>
+						<View
+							style={[
+								styles.qMark,
+								isMulti ? styles.qMarkSquare : styles.qMarkRound,
+								{
+									borderColor: customPicked ? theme.text : theme.border,
+									backgroundColor: customPicked ? theme.primaryBg : "transparent",
+								},
+							]}
+						>
+							{customPicked ? <Check color={theme.primaryFg} size={11} /> : null}
+						</View>
+						<TextInput
+							value={customText}
+							onChangeText={(t) => {
+								setCustomText(t);
+								if (t.trim()) {
+									setCustomPicked(true);
+									if (!isMulti) setPickedIndices([]);
+								}
+							}}
+							placeholder="Type your own answer…"
+							placeholderTextColor={theme.textMuted}
+							style={{ flex: 1, fontSize: 14, color: theme.text, paddingVertical: 0 }}
+						/>
+					</View>
+				</Pressable>
+			)}
+
+			{!submitted && !isUngraded && (
+				<Pressable
+					onPress={() => {
+						haptic.select();
 						setDontKnow((v) => !v);
-						setPicked(null);
+						setPickedIndices([]);
+						setCustomPicked(false);
 					}}
 					style={[
 						styles.qOption,
@@ -169,7 +418,7 @@ const QuestionCard = React.memo(function QuestionCard({
 				</Pressable>
 			)}
 
-			{!submitted && !dontKnow && q.options && q.options.length > 0 && (
+			{!submitted && !isUngraded && !dontKnow && (
 				<View style={styles.confWrap}>
 					<Text style={[styles.confLabel, { color: theme.textMuted }]}>CONFIDENCE · {confidence}%</Text>
 					<View style={styles.confRow}>
@@ -178,7 +427,10 @@ const QuestionCard = React.memo(function QuestionCard({
 							return (
 								<Pressable
 									key={stop}
-									onPress={() => setConfidence(stop)}
+									onPress={() => {
+										haptic.select();
+										setConfidence(stop);
+									}}
 									style={[
 										styles.confStop,
 										{
@@ -212,7 +464,13 @@ const QuestionCard = React.memo(function QuestionCard({
 					<TextInput
 						value={thinking}
 						onChangeText={setThinking}
-						placeholder={q.options?.length ? "Your thinking (why this answer?)…" : "Type your answer & reasoning…"}
+						placeholder={
+							options.length > 0
+								? "Your thinking (why this answer?)…"
+								: isUngraded
+									? "Share your response…"
+									: "Write your answer & reasoning…"
+						}
 						placeholderTextColor={theme.textMuted}
 						multiline
 						style={[styles.thinkingInput, { backgroundColor: theme.background, borderColor: theme.hairline, color: theme.text }]}
@@ -278,7 +536,7 @@ const MessageRow = React.memo(function MessageRow({
 	isLastAssistant: boolean;
 	alreadyAnswered: boolean;
 	sending: boolean;
-	onSubmitAnswer: (summary: string, thinking?: string, confidence?: number) => void;
+	onSubmitAnswer: (messageId: string, summary: string, answerStateJson: string, thinking?: string, confidence?: number) => void;
 	onMakeFlashcard: (item: SyncMessage) => void;
 	onQuickSaveCard: (front: string, back: string) => void;
 	onCopyText: (text: string) => void;
@@ -286,23 +544,26 @@ const MessageRow = React.memo(function MessageRow({
 }) {
 	const { theme } = useTheme();
 	const [showThinking, setShowThinking] = useState(false);
+
+	const sanitized = useMemo(() => sanitizeMessageForDisplay(item), [item]);
+
 	const parsedQ = useMemo<StructuredQuestion | null>(() => {
-		if (!item.questionJson) return null;
-		try {
-			return JSON.parse(item.questionJson) as StructuredQuestion;
-		} catch {
-			return null;
+		if (item.questionJson) {
+			try {
+				return JSON.parse(item.questionJson) as StructuredQuestion;
+			} catch { /* fall back */ }
 		}
-	}, [item.questionJson]);
+		return sanitized.question ?? null;
+	}, [item.questionJson, sanitized.question]);
 
 	const parsedPlan = useMemo<PlanBlockData | null>(() => {
-		if (!item.planJson) return null;
-		try {
-			return JSON.parse(item.planJson) as PlanBlockData;
-		} catch {
-			return null;
+		if (item.planJson) {
+			try {
+				return JSON.parse(item.planJson) as PlanBlockData;
+			} catch { /* fall back */ }
 		}
-	}, [item.planJson]);
+		return sanitized.plan ?? null;
+	}, [item.planJson, sanitized.plan]);
 
 	if (item.role === "user") {
 		return (
@@ -317,6 +578,9 @@ const MessageRow = React.memo(function MessageRow({
 			</View>
 		);
 	}
+
+	const savedAnswer = parseSavedAnswer(item.answerJson);
+	const isAnsweredOrDismissed = alreadyAnswered || Boolean(savedAnswer);
 
 	return (
 		<View style={styles.assistantBlock}>
@@ -342,19 +606,21 @@ const MessageRow = React.memo(function MessageRow({
 				</Pressable>
 			) : null}
 			{parsedPlan && <PlanGraphBlock plan={parsedPlan} />}
-			<MarkdownText content={item.text} />
-			{/* Active unanswered question sits in the Question Dock above composer; once answered, it moves cleanly in transcript */}
-			{parsedQ && alreadyAnswered && (
+			{sanitized.text ? <MarkdownText content={sanitized.text} /> : null}
+			{/* Active unanswered question sits in the Question Dock replacing composer; once answered or dismissed, it moves cleanly in transcript */}
+			{parsedQ && isAnsweredOrDismissed && (
 				<QuestionCard
+					messageId={item.id}
 					q={parsedQ}
-					alreadyAnswered={alreadyAnswered}
+					alreadyAnswered={isAnsweredOrDismissed}
+					savedAnswerRaw={item.answerJson}
 					disabled={sending}
 					onSubmitAnswer={onSubmitAnswer}
 					onQuickSaveCard={onQuickSaveCard}
 				/>
 			)}
 			<View style={styles.actionBar}>
-				<Pressable onPress={() => onCopyText(item.text)} style={[styles.actionBtn, { borderColor: theme.hairline }]} hitSlop={6}>
+				<Pressable onPress={() => onCopyText(sanitized.text || item.text)} style={[styles.actionBtn, { borderColor: theme.hairline }]} hitSlop={6}>
 					<Copy color={theme.textMuted} size={12} />
 					<Text style={[styles.actionText, { color: theme.textMuted }]}>Copy</Text>
 				</Pressable>
@@ -415,7 +681,27 @@ export function ChatScreen({
 
 	const listRef = useRef<FlatList<SyncMessage> | null>(null);
 	const isNearBottomRef = useRef(true);
+	const scrollOffsetRef = useRef(0);
+	const viewportHeightRef = useRef(0);
+	const contentHeightRef = useRef(0);
+	const scrollSnapTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const abortSignalRef = useRef<{ aborted: boolean; onAbort?: () => void } | null>(null);
+
+	const scrollToBottom = useCallback((animated = true) => {
+		isNearBottomRef.current = true;
+		setShowScrollDown(false);
+		listRef.current?.scrollToEnd({ animated });
+		if (scrollSnapTimeoutRef.current) clearTimeout(scrollSnapTimeoutRef.current);
+		scrollSnapTimeoutRef.current = setTimeout(() => {
+			listRef.current?.scrollToEnd({ animated: false });
+		}, 150);
+	}, []);
+
+	useEffect(() => {
+		return () => {
+			if (scrollSnapTimeoutRef.current) clearTimeout(scrollSnapTimeoutRef.current);
+		};
+	}, []);
 
 	useEffect(() => {
 		void loadProviderConfig().then((cfg) => {
@@ -436,25 +722,51 @@ export function ChatScreen({
 			});
 			return;
 		}
+		isNearBottomRef.current = true;
+		setShowScrollDown(false);
 		void getChatWithMessages(chatId).then(setChat);
 	}, [chatId, draftKind]);
 
 	const handleScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
 		const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
+		scrollOffsetRef.current = contentOffset.y;
+		viewportHeightRef.current = layoutMeasurement.height;
+		contentHeightRef.current = contentSize.height;
 		const distFromBottom = contentSize.height - (layoutMeasurement.height + contentOffset.y);
-		const near = distFromBottom <= 60;
+		const near = distFromBottom <= 80;
 		isNearBottomRef.current = near;
-		setShowScrollDown(!near);
+		setShowScrollDown(!near && contentSize.height > layoutMeasurement.height + 40);
 	}, []);
 
-	// Scroll down softly when streaming finishes or chat opens
-	useEffect(() => {
-		if (streamingText && isNearBottomRef.current) {
-			listRef.current?.scrollToEnd({ animated: false });
+	// Keep the chat lifted upward alongside the composer/keyboard when viewport shrinks
+	const handleListLayout = useCallback((e: LayoutChangeEvent) => {
+		const nextH = e.nativeEvent.layout.height;
+		const prevH = viewportHeightRef.current;
+		viewportHeightRef.current = nextH;
+		if (prevH > 0 && nextH < prevH - 25) {
+			const delta = prevH - nextH;
+			if (isNearBottomRef.current) {
+				requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: false }));
+			} else {
+				const targetOffset = Math.max(0, scrollOffsetRef.current + delta);
+				requestAnimationFrame(() =>
+					listRef.current?.scrollToOffset({ offset: targetOffset, animated: false }),
+				);
+			}
 		}
-	}, [streamingText]);
+	}, []);
 
-	// Only auto-scroll when the user hasn't manually scrolled up
+	useEffect(() => {
+		const showEvent = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+		const sub = Keyboard.addListener(showEvent, () => {
+			if (isNearBottomRef.current) {
+				setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+			}
+		});
+		return () => sub.remove();
+	}, []);
+
+	// Auto-scroll smoothly as tokens stream in when near bottom
 	useEffect(() => {
 		if (streamingText && isNearBottomRef.current) {
 			listRef.current?.scrollToEnd({ animated: false });
@@ -700,7 +1012,7 @@ export function ChatScreen({
 			id: makeId("fc"),
 			deck: chat?.title || "General",
 			front: front.trim(),
-			back: item.text.slice(0, 600),
+			back: (sanitizeMessageForDisplay(item).text || item.text).slice(0, 600),
 			dueAt: now,
 			intervalDays: 0,
 			ease: 2.5,
@@ -773,7 +1085,7 @@ export function ChatScreen({
 		}
 		const lines: string[] = [
 			`# ${chat.title}`,
-			`> Exported from LearnHarness (${chat.kind}) · ${new Date().toISOString()}`,
+			`> Exported from Prove (${chat.kind}) · ${new Date().toISOString()}`,
 			"",
 		];
 		for (const m of chat.messages) {
@@ -863,18 +1175,54 @@ export function ChatScreen({
 		return null;
 	}, [chat?.messages]);
 
-	// Desktop QuestionDock behavior: latest unanswered question sits docked above the composer;
-	// as soon as answered, it moves cleanly into the main chat transcript.
+	const handleSubmitQuestionAnswer = useCallback(
+		async (messageId: string, summary: string, answerStateJson: string, thinking?: string, confidence?: number) => {
+			if (messageId) {
+				await saveMessageAnswer(messageId, answerStateJson).catch(() => {});
+				setChat((prev) =>
+					prev
+						? {
+								...prev,
+								messages: prev.messages.map((m) => (m.id === messageId ? { ...m, answerJson: answerStateJson } : m)),
+							}
+						: prev,
+				);
+			}
+			await sendTurn(summary, thinking, confidence);
+		},
+		[sendTurn],
+	);
+
+	const handleDismissQuestion = useCallback(async (messageId: string) => {
+		const dismissedJson = JSON.stringify({ dismissed: true });
+		await saveMessageAnswer(messageId, dismissedJson).catch(() => {});
+		setChat((prev) =>
+			prev
+				? {
+						...prev,
+						messages: prev.messages.map((m) => (m.id === messageId ? { ...m, answerJson: dismissedJson } : m)),
+					}
+				: prev,
+		);
+		dialog.toast("Question dismissed");
+	}, [dialog]);
+
+	// Desktop QuestionDock behavior: latest unanswered/undismissed question replaces the composer;
+	// as soon as answered or dismissed, it moves cleanly into the main chat transcript.
 	const dockedQuestion = useMemo<{ msg: SyncMessage; q: StructuredQuestion } | null>(() => {
 		const list = chat?.messages ?? [];
 		for (let i = list.length - 1; i >= 0; i--) {
 			const m = list[i]!;
-			if (m.questionJson && !answeredIds.has(m.id)) {
+			const saved = parseSavedAnswer(m.answerJson);
+			if (saved || answeredIds.has(m.id)) continue;
+			if (m.questionJson) {
 				try {
 					const q = JSON.parse(m.questionJson) as StructuredQuestion;
 					if (q && typeof q.question === "string") return { msg: m, q };
-				} catch { /* ignore */ }
+				} catch { /* fall back */ }
 			}
+			const fallback = sanitizeMessageForDisplay(m).question;
+			if (fallback) return { msg: m, q: fallback };
 		}
 		return null;
 	}, [chat?.messages, answeredIds]);
@@ -882,13 +1230,16 @@ export function ChatScreen({
 	const latestPlan = useMemo<PlanBlockData | null>(() => {
 		const list = chat?.messages ?? [];
 		for (let i = list.length - 1; i >= 0; i--) {
-			const pj = list[i]!.planJson;
+			const m = list[i]!;
+			const pj = m.planJson;
 			if (pj) {
 				try {
 					const parsed = JSON.parse(pj) as PlanBlockData;
 					if (parsed?.steps?.length) return parsed;
-				} catch { /* ignore */ }
+				} catch { /* fall back */ }
 			}
+			const fallback = sanitizeMessageForDisplay(m).plan;
+			if (fallback?.steps?.length) return fallback;
 		}
 		return null;
 	}, [chat?.messages]);
@@ -900,14 +1251,16 @@ export function ChatScreen({
 				isLastAssistant={item.id === lastAssistantId}
 				alreadyAnswered={answeredIds.has(item.id)}
 				sending={sending}
-				onSubmitAnswer={(summary, thinking, conf) => void sendTurn(summary, thinking, conf)}
+				onSubmitAnswer={(msgId, summary, answerStateJson, thinking, conf) =>
+					void handleSubmitQuestionAnswer(msgId, summary, answerStateJson, thinking, conf)
+				}
 				onMakeFlashcard={(m) => void handleMakeFlashcard(m)}
 				onQuickSaveCard={(f, b) => void handleQuickSaveCard(f, b)}
 				onCopyText={(t) => void handleCopyText(t)}
 				onRegenerate={handleRegenerate}
 			/>
 		),
-		[lastAssistantId, answeredIds, sending, sendTurn, handleMakeFlashcard, handleQuickSaveCard, handleCopyText, handleRegenerate],
+		[lastAssistantId, answeredIds, sending, handleSubmitQuestionAnswer, handleMakeFlashcard, handleQuickSaveCard, handleCopyText, handleRegenerate],
 	);
 
 	const chatChars = useMemo(
@@ -921,7 +1274,7 @@ export function ChatScreen({
 		<KeyboardAvoidingView
 			style={[styles.root, { backgroundColor: theme.background }]}
 			behavior="padding"
-			keyboardVerticalOffset={Platform.OS === "ios" ? 44 : 24}
+			keyboardVerticalOffset={Platform.OS === "ios" ? 44 : 0}
 		>
 			{/* Gemini-style clean top header: [=] [Model Thinking ⌄]   [New] [⋮] */}
 			<View style={[styles.chatHeader, { backgroundColor: theme.background }]}>
@@ -950,169 +1303,185 @@ export function ChatScreen({
 					</Pressable>
 				</View>
 			</View>
-			<FlatList
-				ref={listRef}
-				data={chat?.messages ?? []}
-				keyExtractor={(m) => m.id}
-				renderItem={renderItem}
-				contentContainerStyle={styles.list}
-				onScroll={handleScroll}
-				scrollEventThrottle={64}
-				keyboardShouldPersistTaps="handled"
-				ListFooterComponent={
-					sending ? (
-						<View style={styles.assistantBlock}>
-							{streamingText ? (
-								<MarkdownText content={streamingText} />
-							) : (
-								<Text style={{ color: theme.textMuted, fontSize: 13, fontStyle: "italic" }}>Thinking…</Text>
-							)}
-						</View>
-					) : lastError ? (
-						<View style={[styles.errorCard, { backgroundColor: theme.surface, borderColor: theme.error }]}>
-							<Text style={{ color: theme.error, fontSize: 12, lineHeight: 17 }}>{lastError.message}</Text>
-							<View style={{ flexDirection: "row", gap: 8, marginTop: 8 }}>
-								<Pressable
-									onPress={() => {
-										const t = lastError.retryText;
-										setLastError(null);
-										void sendTurn(t);
-									}}
-									style={[styles.errorBtn, { backgroundColor: theme.primaryBg }]}
-								>
-									<RotateCcw color={theme.primaryFg} size={12} />
-									<Text style={{ color: theme.primaryFg, fontSize: 12, fontWeight: "600" }}>Retry</Text>
-								</Pressable>
-								{onOpenSettings && (
-									<Pressable
-										onPress={onOpenSettings}
-										style={[styles.errorBtn, { borderWidth: 1, borderColor: theme.border, backgroundColor: theme.background }]}
-									>
-										<Settings2 color={theme.text} size={12} />
-										<Text style={{ color: theme.text, fontSize: 12, fontWeight: "600" }}>Fix Model / Key</Text>
-									</Pressable>
+
+			<View style={styles.listWrap}>
+				<FlatList
+					ref={listRef}
+					data={chat?.messages ?? []}
+					keyExtractor={(m) => m.id}
+					renderItem={renderItem}
+					contentContainerStyle={styles.list}
+					onLayout={handleListLayout}
+					onContentSizeChange={(_w, h) => {
+						contentHeightRef.current = h;
+						if (isNearBottomRef.current) {
+							listRef.current?.scrollToEnd({ animated: false });
+						}
+					}}
+					onScroll={handleScroll}
+					onMomentumScrollEnd={handleScroll}
+					onScrollEndDrag={handleScroll}
+					scrollEventThrottle={32}
+					keyboardShouldPersistTaps="handled"
+					ListFooterComponent={
+						sending ? (
+							<View style={styles.assistantBlock}>
+								{streamingText ? (
+									<MarkdownText content={streamingText} />
+								) : (
+									<Text style={{ color: theme.textMuted, fontSize: 13, fontStyle: "italic" }}>Thinking…</Text>
 								)}
 							</View>
-						</View>
-					) : undefined
-				}
-				ListEmptyComponent={
-					<Text style={[styles.empty, { color: theme.textMuted }]}>
-						Ask what you want to understand. Everything is saved locally on your phone.
-					</Text>
-				}
-			/>
+						) : lastError ? (
+							<View style={[styles.errorCard, { backgroundColor: theme.surface, borderColor: theme.error }]}>
+								<Text style={{ color: theme.error, fontSize: 12, lineHeight: 17 }}>{lastError.message}</Text>
+								<View style={{ flexDirection: "row", gap: 8, marginTop: 8 }}>
+									<Pressable
+										onPress={() => {
+											const t = lastError.retryText;
+											setLastError(null);
+											void sendTurn(t);
+										}}
+										style={[styles.errorBtn, { backgroundColor: theme.primaryBg }]}
+									>
+										<RotateCcw color={theme.primaryFg} size={12} />
+										<Text style={{ color: theme.primaryFg, fontSize: 12, fontWeight: "600" }}>Retry</Text>
+									</Pressable>
+									{onOpenSettings && (
+										<Pressable
+											onPress={onOpenSettings}
+											style={[styles.errorBtn, { borderWidth: 1, borderColor: theme.border, backgroundColor: theme.background }]}
+										>
+											<Settings2 color={theme.text} size={12} />
+											<Text style={{ color: theme.text, fontSize: 12, fontWeight: "600" }}>Fix Model / Key</Text>
+										</Pressable>
+									)}
+								</View>
+							</View>
+						) : undefined
+					}
+					ListEmptyComponent={
+						<Text style={[styles.empty, { color: theme.textMuted }]}>
+							Ask what you want to understand. Everything is saved locally on your phone.
+						</Text>
+					}
+				/>
 
-			{showScrollDown && (
-				<Pressable
-					onPress={() => {
-						haptic.tap();
-						isNearBottomRef.current = true;
-						setShowScrollDown(false);
-						listRef.current?.scrollToOffset({ offset: 999999, animated: true });
-						setTimeout(() => {
-							listRef.current?.scrollToEnd({ animated: true });
-						}, 120);
-					}}
-					style={[
-						styles.scrollDownBtn,
-						{
-							bottom: 104,
-							backgroundColor: theme.surface,
-							borderColor: theme.border,
-						},
-					]}
-					accessibilityLabel="Scroll to latest message"
+				{showScrollDown && (
+					<Pressable
+						onPress={() => {
+							haptic.tap();
+							scrollToBottom(true);
+						}}
+						hitSlop={10}
+						style={[
+							styles.scrollDownBtn,
+							{
+								backgroundColor: theme.surface,
+								borderColor: theme.border,
+							},
+						]}
+						accessibilityLabel="Scroll to latest message"
+					>
+						<ArrowDown color={theme.text} size={16} />
+					</Pressable>
+				)}
+			</View>
+
+			{/* Docked Active Question REPLACES/BLOCKS the main chat composer while active */}
+			{dockedQuestion && !sending ? (
+				<ScrollView
+					style={styles.questionDock}
+					contentContainerStyle={{ paddingHorizontal: 14, paddingTop: 4, paddingBottom: 12 }}
+					keyboardShouldPersistTaps="handled"
 				>
-					<ArrowDown color={theme.text} size={16} />
-				</Pressable>
-			)}
-
-			{/* Docked Active Question (moves into main chat transcript as soon as submitted!) */}
-			{dockedQuestion && !sending && (
-				<ScrollView style={styles.questionDock} contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 4 }} keyboardShouldPersistTaps="handled">
 					<QuestionCard
 						key={dockedQuestion.msg.id}
+						messageId={dockedQuestion.msg.id}
 						q={dockedQuestion.q}
 						alreadyAnswered={false}
+						savedAnswerRaw={dockedQuestion.msg.answerJson}
 						disabled={sending}
 						attachedImageUri={image?.uri}
 						onClearAttachedImage={() => setImage(null)}
 						onAttachInQuestion={openAttachMenu}
-						onSubmitAnswer={(summary, thinking, conf) => void sendTurn(summary, thinking, conf)}
+						onDismissQuestion={(msgId) => void handleDismissQuestion(msgId)}
+						onSubmitAnswer={(msgId, summary, answerStateJson, thinking, conf) =>
+							void handleSubmitQuestionAnswer(msgId, summary, answerStateJson, thinking, conf)
+						}
 						onQuickSaveCard={(f, b) => void handleQuickSaveCard(f, b)}
 					/>
 				</ScrollView>
-			)}
-
-			{/* Gemini-style clean pill composer */}
-			<View style={styles.composerOuter}>
-				{image && (
-					<View style={styles.thumbRow}>
-						<Image source={{ uri: image.uri }} style={styles.thumb} />
-						<Pressable onPress={() => setImage(null)} style={[styles.thumbRemove, { backgroundColor: theme.background }]}>
-							<X color={theme.text} size={12} />
-						</Pressable>
-					</View>
-				)}
-				{pdf && (
-					<View style={[styles.pdfChip, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-						<FileText color={theme.textMuted} size={14} />
-						<Text style={{ color: theme.text, fontSize: 12, flex: 1 }} numberOfLines={1}>
-							{pdf.name}
-						</Text>
-						<Pressable onPress={() => setPdf(null)} hitSlop={8}>
-							<X color={theme.textMuted} size={14} />
-						</Pressable>
-					</View>
-				)}
-				<View style={[styles.composerPill, { backgroundColor: theme.surface, borderColor: isRecording ? theme.error : theme.hairline }]}>
-					<Pressable onPress={openAttachMenu} style={styles.pillPlusBtn} hitSlop={8} accessibilityLabel="Attach">
-						<Plus color={theme.textMuted} size={22} />
-					</Pressable>
-					<TextInput
-						value={input}
-						onChangeText={setInput}
-						placeholder={isRecording ? "Listening… tap mic to stop" : transcribing ? "Transcribing…" : pdf ? "Ask about this PDF…" : image ? "Ask about this photo…" : "Ask Prove…"}
-						placeholderTextColor={isRecording ? theme.error : theme.textMuted}
-						multiline
-						style={[styles.pillInput, { color: theme.text }]}
-					/>
-					<Pressable
-						onPress={() => void toggleDictation()}
-						style={[styles.pillMicBtn, isRecording && { backgroundColor: theme.error }]}
-						hitSlop={6}
-						accessibilityLabel={isRecording ? "Stop recording" : "Voice dictation"}
-					>
-						{transcribing ? (
-							<ActivityIndicator color={theme.textMuted} size="small" />
-						) : (
-							<Mic color={isRecording ? "#ffffff" : theme.textMuted} size={19} />
-						)}
-					</Pressable>
-					{sending ? (
-						<Pressable onPress={handleStop} style={[styles.pillSendBtn, { backgroundColor: theme.error }]}>
-							<Square color="#ffffff" size={12} fill="#ffffff" />
-						</Pressable>
-					) : (
-						<Pressable
-							onPress={() => {
-								const text = input.trim();
-								if (!text && !image && !pdf) return;
-								setInput("");
-								void sendTurn(text);
-							}}
-							disabled={!input.trim() && !image && !pdf}
-							style={[
-								styles.pillSendBtn,
-								{ backgroundColor: input.trim() || image || pdf ? theme.primaryBg : theme.surfaceAlt },
-							]}
-						>
-							<ArrowUp color={input.trim() || image || pdf ? theme.primaryFg : theme.textMuted} size={18} />
-						</Pressable>
+			) : (
+				/* Gemini-style clean pill composer */
+				<View style={styles.composerOuter}>
+					{image && (
+						<View style={styles.thumbRow}>
+							<Image source={{ uri: image.uri }} style={styles.thumb} />
+							<Pressable onPress={() => setImage(null)} style={[styles.thumbRemove, { backgroundColor: theme.background }]}>
+								<X color={theme.text} size={12} />
+							</Pressable>
+						</View>
 					)}
+					{pdf && (
+						<View style={[styles.pdfChip, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+							<FileText color={theme.textMuted} size={14} />
+							<Text style={{ color: theme.text, fontSize: 12, flex: 1 }} numberOfLines={1}>
+								{pdf.name}
+							</Text>
+							<Pressable onPress={() => setPdf(null)} hitSlop={8}>
+								<X color={theme.textMuted} size={14} />
+							</Pressable>
+						</View>
+					)}
+					<View style={[styles.composerPill, { backgroundColor: theme.surface, borderColor: isRecording ? theme.error : theme.hairline }]}>
+						<Pressable onPress={openAttachMenu} style={styles.pillPlusBtn} hitSlop={8} accessibilityLabel="Attach">
+							<Plus color={theme.textMuted} size={22} />
+						</Pressable>
+						<TextInput
+							value={input}
+							onChangeText={setInput}
+							placeholder={isRecording ? "Listening… tap mic to stop" : transcribing ? "Transcribing…" : pdf ? "Ask about this PDF…" : image ? "Ask about this photo…" : "Ask Prove…"}
+							placeholderTextColor={isRecording ? theme.error : theme.textMuted}
+							multiline
+							style={[styles.pillInput, { color: theme.text }]}
+						/>
+						<Pressable
+							onPress={() => void toggleDictation()}
+							style={[styles.pillMicBtn, isRecording && { backgroundColor: theme.error }]}
+							hitSlop={6}
+							accessibilityLabel={isRecording ? "Stop recording" : "Voice dictation"}
+						>
+							{transcribing ? (
+								<ActivityIndicator color={theme.textMuted} size="small" />
+							) : (
+								<Mic color={isRecording ? "#ffffff" : theme.textMuted} size={19} />
+							)}
+						</Pressable>
+						{sending ? (
+							<Pressable onPress={handleStop} style={[styles.pillSendBtn, { backgroundColor: theme.error }]}>
+								<Square color="#ffffff" size={12} fill="#ffffff" />
+							</Pressable>
+						) : (
+							<Pressable
+								onPress={() => {
+									const text = input.trim();
+									if (!text && !image && !pdf) return;
+									setInput("");
+									void sendTurn(text);
+								}}
+								disabled={!input.trim() && !image && !pdf}
+								style={[
+									styles.pillSendBtn,
+									{ backgroundColor: input.trim() || image || pdf ? theme.primaryBg : theme.surfaceAlt },
+								]}
+							>
+								<ArrowUp color={input.trim() || image || pdf ? theme.primaryFg : theme.textMuted} size={18} />
+							</Pressable>
+						)}
+					</View>
 				</View>
-			</View>
+			)}
 
 			<ChatModelDrawer
 				visible={modelDrawerOpen}
@@ -1233,7 +1602,8 @@ export function ChatScreen({
 
 const styles = StyleSheet.create({
 	root: { flex: 1 },
-	list: { paddingHorizontal: 18, paddingTop: 18, paddingBottom: 14, gap: 18 },
+	listWrap: { flex: 1, position: "relative" },
+	list: { paddingHorizontal: 18, paddingTop: 18, paddingBottom: 18, gap: 18 },
 	empty: { textAlign: "center", marginTop: 64, paddingHorizontal: 28, fontSize: 14, lineHeight: 21 },
 	userBubble: { alignSelf: "flex-end", maxWidth: "85%", borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10, gap: 4 },
 	userText: { fontSize: 15, lineHeight: 21 },
@@ -1242,21 +1612,27 @@ const styles = StyleSheet.create({
 	actionBar: { flexDirection: "row", marginTop: 8, gap: 8 },
 	actionBtn: { flexDirection: "row", alignItems: "center", gap: 5, borderWidth: 1, borderRadius: 7, paddingHorizontal: 8, paddingVertical: 4 },
 	actionText: { fontSize: 11, fontWeight: "500" },
-	qCard: { marginTop: 14, borderWidth: 1, borderRadius: 12, padding: 14, gap: 8 },
-	qLabel: { fontSize: 10, fontWeight: "700", letterSpacing: 1.2 },
+	qCard: { marginTop: 6, borderWidth: 1, borderRadius: 14, padding: 14, gap: 9 },
+	qHeaderRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+	qDismissBtn: { flexDirection: "row", alignItems: "center", gap: 4, borderWidth: 1, borderRadius: 7, paddingHorizontal: 8, paddingVertical: 4 },
+	qLabel: { fontSize: 10, fontWeight: "700", letterSpacing: 1.1 },
 	qText: { fontSize: 15, fontWeight: "600", lineHeight: 22 },
-	qOption: { borderWidth: 1, borderRadius: 9, paddingHorizontal: 12, paddingVertical: 10 },
+	qOption: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 11, paddingVertical: 10 },
+	qOptionRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+	qMark: { width: 22, height: 22, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+	qMarkRound: { borderRadius: 99 },
+	qMarkSquare: { borderRadius: 6 },
 	qOptionText: { fontSize: 14 },
-	confWrap: { gap: 6, marginTop: 4 },
+	confWrap: { gap: 6, marginTop: 2 },
 	confLabel: { fontSize: 10, fontWeight: "600", letterSpacing: 1.0 },
 	confRow: { flexDirection: "row", gap: 6 },
 	confStop: { flex: 1, borderWidth: 1, borderRadius: 7, paddingVertical: 6, alignItems: "center" },
-	thinkingInput: { borderWidth: 1, borderRadius: 9, paddingHorizontal: 10, paddingVertical: 8, minHeight: 54, fontSize: 13 },
-	submitBtn: { borderRadius: 9, paddingVertical: 10, alignItems: "center", marginTop: 2 },
+	thinkingInput: { borderWidth: 1, borderRadius: 9, paddingHorizontal: 10, paddingVertical: 8, minHeight: 50, fontSize: 13 },
+	submitBtn: { borderRadius: 9, paddingVertical: 11, alignItems: "center", marginTop: 2 },
 	qExplainBox: { borderTopWidth: 1, paddingTop: 10, marginTop: 4, gap: 4 },
 	qExplainLabel: { fontSize: 10, fontWeight: "700", letterSpacing: 1.2 },
-	qAttachBtn: { width: 38, height: 38, borderRadius: 9, borderWidth: 1, alignItems: "center", justifyContent: "center" },
-	questionDock: { maxHeight: "46%" },
+	qAttachBtn: { width: 40, height: 40, borderRadius: 9, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+	questionDock: { maxHeight: "54%" },
 	composerOuter: { paddingHorizontal: 14, paddingBottom: 12, paddingTop: 6, gap: 6 },
 	pdfChip: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7 },
 	composerPill: { flexDirection: "row", alignItems: "center", borderRadius: 28, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 6, gap: 6 },
@@ -1281,7 +1657,19 @@ const styles = StyleSheet.create({
 	modelChip: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4, maxWidth: 180 },
 	errorCard: { borderWidth: 1, borderRadius: 10, padding: 12, marginTop: 4 },
 	errorBtn: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 6 },
-	scrollDownBtn: { position: "absolute", alignSelf: "center", bottom: 86, width: 38, height: 38, borderRadius: 99, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+	scrollDownBtn: {
+		position: "absolute",
+		alignSelf: "center",
+		bottom: 14,
+		zIndex: 30,
+		elevation: 8,
+		width: 40,
+		height: 40,
+		borderRadius: 99,
+		borderWidth: 1,
+		alignItems: "center",
+		justifyContent: "center",
+	},
 	thinkingBox: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, marginBottom: 8 },
 	pillMicBtn: { width: 34, height: 34, borderRadius: 99, alignItems: "center", justifyContent: "center" },
 	barTrack: { height: 6, borderRadius: 99, overflow: "hidden" },

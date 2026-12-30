@@ -247,6 +247,34 @@
       "skillPath": "skills/convex-verify/SKILL.md",
       "source": "convex/agent-skills",
       "sourceType": "github"
+    },
+    "fast-anything": {
+      "commit": "36630542c4b1325336e7cb7f14457fc0bec46750",
+      "computedHash": "4bc783cda2a12cbd6677a1e105fc9e55d9976132b73165547890c13798258c0d",
+      "skillPath": "skills/fast-anything/SKILL.md",
+      "source": "EL4CTEO/fast-anything",
+      "sourceType": "github"
+    },
+    "fast-optimize": {
+      "commit": "36630542c4b1325336e7cb7f14457fc0bec46750",
+      "computedHash": "48599d42e4f2e562bd67220a7c18df4b954d540ee8ccef563ecde8c3969a879e",
+      "skillPath": "skills/fast-optimize/SKILL.md",
+      "source": "EL4CTEO/fast-anything",
+      "sourceType": "github"
+    },
+    "fast-resources": {
+      "commit": "36630542c4b1325336e7cb7f14457fc0bec46750",
+      "computedHash": "2c249131200a8bf2556d461b12d8574bfeb0e22fe88034af64aaa9ffa02f0271",
+      "skillPath": "skills/fast-resources/SKILL.md",
+      "source": "EL4CTEO/fast-anything",
+      "sourceType": "github"
+    },
+    "fast-verify": {
+      "commit": "36630542c4b1325336e7cb7f14457fc0bec46750",
+      "computedHash": "284302d8840bb1ed179d5b26a3c931a9060c61ea0d0b4da6288e43823b465a3e",
+      "skillPath": "skills/fast-verify/SKILL.md",
+      "source": "EL4CTEO/fast-anything",
+      "sourceType": "github"
     }
   },
   "version": 2

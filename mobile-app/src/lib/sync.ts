@@ -44,12 +44,12 @@ export function parsePairingQr(raw: string): { serverUrl: string; code: string }
 export async function pairAndSyncWithQr(rawQr: string): Promise<{ serverUrl: string; sync: TwoWaySyncSummary }> {
 	const parsed = parsePairingQr(rawQr);
 	if (!parsed) {
-		throw new Error("Invalid LearnHarness pairing QR code.");
+		throw new Error("Invalid Prove pairing QR code.");
 	}
 	const pairRes = await fetch(`${parsed.serverUrl}/api/companion/pair`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ code: parsed.code, deviceName: "LearnHarness Android" }),
+		body: JSON.stringify({ code: parsed.code, deviceName: "Prove Android" }),
 	});
 	const pairData = (await pairRes.json().catch(() => ({}))) as {
 		token?: string;
@@ -63,7 +63,7 @@ export async function pairAndSyncWithQr(rawQr: string): Promise<{ serverUrl: str
 	await saveSyncConfig({
 		serverUrl: parsed.serverUrl,
 		deviceToken: pairData.token,
-		deviceName: pairData.device?.name ?? "LearnHarness Android",
+		deviceName: pairData.device?.name ?? "Prove Android",
 		lastSyncedAt: null,
 	});
 

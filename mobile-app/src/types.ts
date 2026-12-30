@@ -18,6 +18,7 @@ export interface SyncMessage {
 	text: string;
 	createdAt: string;
 	questionJson?: string;
+	answerJson?: string;
 	planJson?: string;
 	thinking?: string;
 	confidence?: number;
@@ -84,11 +85,22 @@ export interface SyncMergeResult {
 	flashcardsMerged: number;
 }
 
+export interface QuestionOptionItem {
+	label: string;
+	value: string;
+	description?: string;
+}
+
 export interface StructuredQuestion {
-	type: "quiz" | "explain" | "ask";
+	type: "quiz" | "predict" | "check" | "explain" | "ask" | "no_answer";
 	question: string;
-	options?: string[];
+	details?: string;
+	options?: (string | { label: string; value?: string; description?: string })[];
+	multiSelect?: boolean;
 	correctIndex?: number;
+	correctIndices?: number[];
+	correctAnswer?: string | string[];
+	allowCustom?: boolean;
 	explanation?: string;
 }
 

@@ -1,10 +1,19 @@
-import { getDb, listGraphChains, listGraphNodes } from "../db/store";
+import {
+	getCalibrationStats,
+	getDb,
+	getMeta,
+	getStudyActivityDates,
+	listFlashcards,
+	listGraphChains,
+	listGraphNodes,
+} from "../db/store";
 import type { ProviderConfig } from "../types";
 
 export interface ToolTrace {
 	usedGraph: number;
 	usedSessions: number;
 	usedWeb: number;
+	usedInternal: boolean;
 }
 
 const STOPWORDS = new Set([
@@ -91,8 +100,93 @@ async function searchLocalSessions(
 	};
 }
 
+function buildRuntimeClockContext(): string {
+	const now = new Date();
+	const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Local";
+	const dateLine = new Intl.DateTimeFormat("en-US", {
+		weekday: "long",
+		year: "numeric",
+		month: "long",
+		day: "numeric",
+	}).format(now);
+	const timeLine = new Intl.DateTimeFormat("en-US", {
+		hour: "numeric",
+		minute: "2-digit",
+		hour12: true,
+	}).format(now);
+	const isoDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+	return `[Internal Clock]\nCurrent local date & time: ${dateLine} at ${timeLine} (${tz})\nISO local date: ${isoDate} | UTC: ${now.toISOString()}`;
+}
+
+function localDayKey(d: Date): string {
+	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+async function buildStudyProfileContext(): Promise<string> {
+	try {
+		const [cards, nodes, cal, activityDates, restRaw] = await Promise.all([
+			listFlashcards(),
+			listGraphNodes(),
+			getCalibrationStats(),
+			getStudyActivityDates(),
+			getMeta("rest_days"),
+		]);
+		const nowMs = Date.now();
+		const dueCards = cards.filter((c) => Date.parse(c.dueAt) <= nowMs);
+		const weakCards = [...cards]
+			.filter((c) => c.lapses > 0 || c.ease < 2.2)
+			.sort((a, b) => b.lapses - a.lapses || a.ease - b.ease)
+			.slice(0, 3);
+
+		const todayKey = localDayKey(new Date());
+		let todayActions = 0;
+		const activeDaySet = new Set<string>();
+		for (const iso of activityDates) {
+			const d = new Date(iso);
+			if (Number.isNaN(d.getTime())) continue;
+			const k = localDayKey(d);
+			activeDaySet.add(k);
+			if (k === todayKey) todayActions += 1;
+		}
+		let restDays: string[] = [];
+		try {
+			const parsed = JSON.parse(restRaw ?? "[]") as unknown;
+			if (Array.isArray(parsed)) restDays = parsed.filter((x): x is string => typeof x === "string");
+		} catch { /* ignore */ }
+		const restSet = new Set(restDays);
+
+		let streak = 0;
+		for (let i = 0; i < 90; i++) {
+			const d = new Date();
+			d.setDate(d.getDate() - i);
+			const k = localDayKey(d);
+			if (i === 0 && !activeDaySet.has(k) && !restSet.has(k)) continue;
+			if (activeDaySet.has(k) || restSet.has(k)) streak += 1;
+			else break;
+		}
+
+		const lines: string[] = [
+			`Study streak: ${streak} day${streak === 1 ? "" : "s"} · Today's study actions: ${todayActions}`,
+			`Knowledge graph: ${nodes.length} saved concepts · Flashcards: ${cards.length} total, ${dueCards.length} due now`,
+		];
+		if (cal.total > 0) {
+			const acc = Math.round((cal.correct / cal.total) * 100);
+			const hi = cal.highConfTotal > 0 ? Math.round((cal.highConfCorrect / cal.highConfTotal) * 100) : null;
+			lines.push(
+				`Quiz calibration: ${cal.correct}/${cal.total} (${acc}%)${hi !== null ? ` · high-confidence (>=75%) accuracy: ${hi}%` : ""}`,
+			);
+		}
+		if (weakCards.length > 0) {
+			lines.push(`Cards needing reinforcement: ${weakCards.map((c) => `"${c.front.slice(0, 48)}" (${c.lapses} lapses)`).join("; ")}`);
+		}
+		return `[Internal Learner Telemetry]\n${lines.join("\n")}`;
+	} catch {
+		return "";
+	}
+}
+
 function shouldRunWebSearch(userText: string): boolean {
-	return /\b(search|look up|latest|current|news|today|2025|2026|2027|recent|price|who is|verify|source)\b/i.test(userText);
+	return /\b(search|look up|latest|current|news|today|2025|2026|2027|recent|price|who is|verify|source|http:\/\/|https:\/\/)\b/i.test(userText);
 }
 
 /** Live web search via Tavily Search API (matches desktop research capability). */
@@ -136,10 +230,14 @@ export async function buildToolContext(
 	activeChatId?: string,
 ): Promise<{ context: string; trace: ToolTrace }> {
 	const agent = config.agent;
-	const parts: string[] = [];
-	const trace: ToolTrace = { usedGraph: 0, usedSessions: 0, usedWeb: 0 };
+	const parts: string[] = [buildRuntimeClockContext()];
+	const trace: ToolTrace = { usedGraph: 0, usedSessions: 0, usedWeb: 0, usedInternal: true };
 
-	const tasks: Promise<void>[] = [];
+	const tasks: Promise<void>[] = [
+		buildStudyProfileContext().then((r) => {
+			if (r) parts.push(r);
+		}),
+	];
 
 	if (agent?.graphTools !== false) {
 		tasks.push(
