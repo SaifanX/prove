@@ -6,6 +6,7 @@ import {
 	Keyboard,
 	KeyboardAvoidingView,
 	Modal,
+	PanResponder,
 	Platform,
 	Pressable,
 	ScrollView,
@@ -85,8 +86,178 @@ import { SideChatModal } from "../components/SideChatModal";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { PlanBlockData, ProviderConfig, QuestionOptionItem, SideThread, StructuredQuestion, SyncChat, SyncGraphNode, SyncMessage, ThinkingLevel } from "../types";
 
-const CONFIDENCE_STOPS = [0, 25, 50, 75, 100] as const;
+const CONFIDENCE_STOPS = [0, 30, 50, 70, 90, 100] as const;
+const CONFIDENCE_COLORS = ["#ef4444", "#f97316", "#eab308", "#84cc16", "#22c55e", "#10b981"] as const;
 const OPTION_LETTERS = "ABCDEFGHIJ";
+
+function nearestConfidenceStop(pct: number): number {
+	const clamped = Math.max(0, Math.min(100, pct));
+	let best: number = CONFIDENCE_STOPS[0];
+	let bestDist = Math.abs(best - clamped);
+	for (let i = 1; i < CONFIDENCE_STOPS.length; i++) {
+		const stop = CONFIDENCE_STOPS[i]!;
+		const d = Math.abs(stop - clamped);
+		if (d < bestDist) {
+			best = stop;
+			bestDist = d;
+		}
+	}
+	return best;
+}
+
+function confidenceColorFor(value: number): string {
+	const nearest = nearestConfidenceStop(value);
+	const idx = CONFIDENCE_STOPS.indexOf(nearest as (typeof CONFIDENCE_STOPS)[number]);
+	return CONFIDENCE_COLORS[idx >= 0 ? idx : 2]!;
+}
+
+function ConfidenceSlider({
+	value,
+	disabled,
+	onChange,
+}: {
+	value: number;
+	disabled?: boolean;
+	onChange: (next: number) => void;
+}) {
+	const { theme } = useTheme();
+	const trackWidthRef = useRef(0);
+	const trackXRef = useRef(0);
+	const trackViewRef = useRef<React.ComponentRef<typeof View> | null>(null);
+	const lastStopRef = useRef(value);
+	lastStopRef.current = value;
+	const disabledRef = useRef(Boolean(disabled));
+	disabledRef.current = Boolean(disabled);
+	const onChangeRef = useRef(onChange);
+	onChangeRef.current = onChange;
+
+	const updateFromPageX = useCallback((pageX: number) => {
+		if (disabledRef.current) return;
+		const w = trackWidthRef.current;
+		if (w <= 0) return;
+		const ratio = Math.max(0, Math.min(1, (pageX - trackXRef.current) / w));
+		const next = nearestConfidenceStop(ratio * 100);
+		if (next !== lastStopRef.current) {
+			lastStopRef.current = next;
+			haptic.select();
+			onChangeRef.current(next);
+		}
+	}, []);
+
+	const measureTrack = useCallback((cb?: () => void) => {
+		trackViewRef.current?.measureInWindow((x: number, _y: number, w: number) => {
+			if (w > 0) {
+				trackXRef.current = x;
+				trackWidthRef.current = w;
+			}
+			cb?.();
+		});
+	}, []);
+
+	const panResponder = useRef(
+		PanResponder.create({
+			onStartShouldSetPanResponder: () => !disabledRef.current,
+			onMoveShouldSetPanResponder: () => !disabledRef.current,
+			onPanResponderTerminationRequest: () => false,
+			onPanResponderGrant: (evt) => {
+				const px = evt.nativeEvent.pageX;
+				measureTrack(() => updateFromPageX(px));
+				updateFromPageX(px);
+			},
+			onPanResponderMove: (evt) => {
+				updateFromPageX(evt.nativeEvent.pageX);
+			},
+		}),
+	).current;
+
+	const color = confidenceColorFor(value);
+	const fillPct = disabled ? 0 : value;
+
+	return (
+		<View style={[styles.confWrap, disabled && { opacity: 0.45 }]}>
+			<View style={styles.confTopRow}>
+				<Text style={[styles.confLabel, { color: theme.textMuted }]}>CONFIDENCE</Text>
+				<Text style={[styles.confValue, { color: disabled ? theme.textMuted : color }]}>
+					{disabled ? "—" : `${value}%`}
+				</Text>
+			</View>
+			<View
+				ref={trackViewRef}
+				onLayout={(e) => {
+					trackWidthRef.current = e.nativeEvent.layout.width;
+					measureTrack();
+				}}
+				style={styles.sliderTouchArea}
+				{...panResponder.panHandlers}
+			>
+				<View style={[styles.sliderTrack, { backgroundColor: theme.background, borderColor: theme.border }]}>
+					<View style={[styles.sliderFill, { width: `${fillPct}%`, backgroundColor: color }]} />
+					{[30, 50, 70, 90].map((tick) => (
+						<View
+							key={tick}
+							pointerEvents="none"
+							style={[styles.sliderTick, { left: `${tick}%`, backgroundColor: `${theme.textMuted}55` }]}
+						/>
+					))}
+				</View>
+				{!disabled && (
+					<View
+						pointerEvents="none"
+						style={[
+							styles.sliderThumb,
+							{
+								left: `${value}%`,
+								backgroundColor: color,
+								borderColor: theme.surface,
+							},
+						]}
+					/>
+				)}
+			</View>
+			<View style={styles.sliderStopsRow}>
+				{CONFIDENCE_STOPS.map((stop) => {
+					const active = !disabled && value === stop;
+					return (
+						<Pressable
+							key={stop}
+							disabled={disabled}
+							onPress={() => {
+								haptic.select();
+								onChange(stop);
+							}}
+							hitSlop={6}
+							style={styles.sliderStopHit}
+						>
+							<Text
+								style={{
+									fontSize: 10,
+									fontWeight: active ? "700" : "500",
+									color: active ? color : theme.textMuted,
+								}}
+							>
+								{`${stop}%`}
+							</Text>
+						</Pressable>
+					);
+				})}
+			</View>
+		</View>
+	);
+}
+
+function ConfidenceReadout({ value }: { value: number }) {
+	const { theme } = useTheme();
+	const color = confidenceColorFor(value);
+	return (
+		<View style={styles.confReadoutRow}>
+			<Text style={[styles.confLabel, { color: theme.textMuted }]}>CONFIDENCE</Text>
+			<View style={[styles.sliderTrack, { flex: 1, backgroundColor: theme.background, borderColor: theme.hairline }]}>
+				<View style={[styles.sliderFill, { width: `${Math.max(0, Math.min(100, value))}%`, backgroundColor: color }]} />
+			</View>
+			<Text style={[styles.confValue, { color }]}>{`${value}%`}</Text>
+		</View>
+	);
+}
 
 interface PersistedAnswerState {
 	pickedIndices?: number[];
@@ -196,6 +367,18 @@ const QuestionCard = React.memo(function QuestionCard({
 
 	const dismissed = Boolean(saved?.dismissed);
 	const submitted = alreadyAnswered || localSubmitted || dismissed;
+
+	useEffect(() => {
+		if (!saved || localSubmitted) return;
+		if (Array.isArray(saved.pickedIndices)) setPickedIndices(saved.pickedIndices);
+		if (typeof saved.dontKnow === "boolean") setDontKnow(saved.dontKnow);
+		if (saved.customText) {
+			setCustomPicked(true);
+			setCustomText(saved.customText);
+		}
+		if (typeof saved.confidence === "number") setConfidence(saved.confidence);
+		if (saved.thinking) setThinking(saved.thinking);
+	}, [saved, localSubmitted]);
 
 	const toggleOption = (idx: number) => {
 		haptic.select();
@@ -309,22 +492,36 @@ const QuestionCard = React.memo(function QuestionCard({
 				const selected = !dontKnow && pickedIndices.includes(idx);
 				const isCorrect = correctSet.has(idx);
 				const showVerdict = submitted && !dismissed && !isUngraded && correctIndices.length > 0;
+				const activeHighlight = theme.id === "default" ? theme.text : theme.accent;
 				const borderColor = showVerdict && isCorrect
 					? theme.success
 					: showVerdict && selected && !isCorrect
 						? theme.error
 						: selected
-							? theme.text
+							? activeHighlight
 							: theme.hairline;
+				const bgColor = showVerdict && isCorrect && selected
+					? `${theme.success}20`
+					: showVerdict && selected && !isCorrect
+						? `${theme.error}1a`
+						: selected
+							? `${theme.primaryBg}24`
+							: theme.background;
 				const letter = !isMulti ? (OPTION_LETTERS[idx] ?? String(idx + 1)) : undefined;
 				return (
 					<Pressable
 						key={idx}
 						disabled={submitted}
 						onPress={() => toggleOption(idx)}
-						style={[
+						style={({ pressed }) => [
 							styles.qOption,
-							{ borderColor, backgroundColor: selected ? theme.surfaceAlt : theme.background },
+							{
+								borderColor,
+								borderWidth: selected || (showVerdict && isCorrect) ? 1.5 : 1,
+								backgroundColor: bgColor,
+								opacity: pressed && !submitted ? 0.84 : 1,
+								transform: [{ scale: pressed && !submitted ? 0.99 : 1 }],
+							},
 						]}
 					>
 						<View style={styles.qOptionRow}>
@@ -333,7 +530,7 @@ const QuestionCard = React.memo(function QuestionCard({
 									styles.qMark,
 									isMulti ? styles.qMarkSquare : styles.qMarkRound,
 									{
-										borderColor: selected ? theme.text : theme.border,
+										borderColor: selected ? theme.primaryBg : theme.border,
 										backgroundColor: selected ? theme.primaryBg : "transparent",
 									},
 								]}
@@ -347,11 +544,30 @@ const QuestionCard = React.memo(function QuestionCard({
 								)}
 							</View>
 							<View style={{ flex: 1 }}>
-								<MarkdownText content={opt.label} inlineOnly textStyle={styles.qOptionText} />
+								<MarkdownText
+									content={opt.label}
+									inlineOnly
+									textStyle={selected ? { fontSize: 14, fontWeight: "600", color: theme.text } : styles.qOptionText}
+								/>
 								{opt.description ? (
 									<Text style={{ fontSize: 12, color: theme.textMuted, marginTop: 2 }}>{opt.description}</Text>
 								) : null}
 							</View>
+							{selected && !showVerdict && (
+								<View style={[styles.selectedBadge, { backgroundColor: theme.primaryBg }]}>
+									<Check color={theme.primaryFg} size={11} />
+								</View>
+							)}
+							{showVerdict && (isCorrect || selected) && (
+								<View
+									style={[
+										styles.selectedBadge,
+										{ backgroundColor: isCorrect ? theme.success : theme.error },
+									]}
+								>
+									{isCorrect ? <Check color="#ffffff" size={11} /> : <X color="#ffffff" size={11} />}
+								</View>
+							)}
 						</View>
 					</Pressable>
 				);
@@ -361,15 +577,17 @@ const QuestionCard = React.memo(function QuestionCard({
 				<Pressable
 					onPress={() => {
 						haptic.select();
+						setDontKnow(false);
 						setCustomPicked((v) => !v);
 						if (!isMulti) setPickedIndices([]);
 					}}
 					style={[
 						styles.qOption,
 						{
-							borderStyle: "dashed",
-							borderColor: customPicked ? theme.text : theme.hairline,
-							backgroundColor: customPicked ? theme.surfaceAlt : "transparent",
+							borderStyle: customPicked ? "solid" : "dashed",
+							borderWidth: customPicked ? 1.5 : 1,
+							borderColor: customPicked ? (theme.id === "default" ? theme.text : theme.accent) : theme.hairline,
+							backgroundColor: customPicked ? `${theme.primaryBg}24` : "transparent",
 						},
 					]}
 				>
@@ -379,7 +597,7 @@ const QuestionCard = React.memo(function QuestionCard({
 								styles.qMark,
 								isMulti ? styles.qMarkSquare : styles.qMarkRound,
 								{
-									borderColor: customPicked ? theme.text : theme.border,
+									borderColor: customPicked ? theme.primaryBg : theme.border,
 									backgroundColor: customPicked ? theme.primaryBg : "transparent",
 								},
 							]}
@@ -391,6 +609,7 @@ const QuestionCard = React.memo(function QuestionCard({
 							onChangeText={(t) => {
 								setCustomText(t);
 								if (t.trim()) {
+									setDontKnow(false);
 									setCustomPicked(true);
 									if (!isMulti) setPickedIndices([]);
 								}
@@ -399,6 +618,11 @@ const QuestionCard = React.memo(function QuestionCard({
 							placeholderTextColor={theme.textMuted}
 							style={{ flex: 1, fontSize: 14, color: theme.text, paddingVertical: 0 }}
 						/>
+						{customPicked && (
+							<View style={[styles.selectedBadge, { backgroundColor: theme.primaryBg }]}>
+								<Check color={theme.primaryFg} size={11} />
+							</View>
+						)}
 					</View>
 				</Pressable>
 			)}
@@ -414,47 +638,43 @@ const QuestionCard = React.memo(function QuestionCard({
 					style={[
 						styles.qOption,
 						{
-							borderStyle: "dashed",
-							borderColor: dontKnow ? theme.text : theme.hairline,
-							backgroundColor: dontKnow ? theme.surfaceAlt : "transparent",
+							borderStyle: dontKnow ? "solid" : "dashed",
+							borderWidth: dontKnow ? 1.5 : 1,
+							borderColor: dontKnow ? (theme.id === "default" ? theme.text : theme.accent) : theme.hairline,
+							backgroundColor: dontKnow ? `${theme.primaryBg}24` : "transparent",
 						},
 					]}
 				>
-					<Text style={[styles.qOptionText, { color: dontKnow ? theme.text : theme.textMuted }]}>
-						I don&apos;t know
-					</Text>
+					<View style={styles.qOptionRow}>
+						<View
+							style={[
+								styles.qMark,
+								styles.qMarkRound,
+								{
+									borderColor: dontKnow ? theme.primaryBg : theme.border,
+									backgroundColor: dontKnow ? theme.primaryBg : "transparent",
+								},
+							]}
+						>
+							{dontKnow ? <Check color={theme.primaryFg} size={11} /> : null}
+						</View>
+						<Text style={[styles.qOptionText, { flex: 1, color: dontKnow ? theme.text : theme.textMuted, fontWeight: dontKnow ? "600" : "400" }]}>
+							I don&apos;t know
+						</Text>
+					</View>
 				</Pressable>
 			)}
 
-			{!submitted && !isUngraded && !dontKnow && (
-				<View style={styles.confWrap}>
-					<Text style={[styles.confLabel, { color: theme.textMuted }]}>CONFIDENCE · {confidence}%</Text>
-					<View style={styles.confRow}>
-						{CONFIDENCE_STOPS.map((stop) => {
-							const active = confidence === stop;
-							return (
-								<Pressable
-									key={stop}
-									onPress={() => {
-										haptic.select();
-										setConfidence(stop);
-									}}
-									style={[
-										styles.confStop,
-										{
-											borderColor: active ? theme.text : theme.hairline,
-											backgroundColor: active ? theme.primaryBg : theme.background,
-										},
-									]}
-								>
-									<Text style={{ fontSize: 11, fontWeight: "600", color: active ? theme.primaryFg : theme.textMuted }}>
-										{stop}%
-									</Text>
-								</Pressable>
-							);
-						})}
-					</View>
-				</View>
+			{!submitted && !isUngraded && (
+				<ConfidenceSlider
+					value={confidence}
+					disabled={dontKnow}
+					onChange={setConfidence}
+				/>
+			)}
+
+			{submitted && !dismissed && !isUngraded && !dontKnow && typeof (saved?.confidence ?? confidence) === "number" && (
+				<ConfidenceReadout value={saved?.confidence ?? confidence} />
 			)}
 
 			{!submitted && (
@@ -1829,10 +2049,27 @@ const styles = StyleSheet.create({
 	qMarkRound: { borderRadius: 99 },
 	qMarkSquare: { borderRadius: 6 },
 	qOptionText: { fontSize: 14 },
-	confWrap: { gap: 6, marginTop: 2 },
+	selectedBadge: { width: 20, height: 20, borderRadius: 99, alignItems: "center", justifyContent: "center" },
+	confWrap: { gap: 4, marginTop: 4 },
+	confTopRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+	confReadoutRow: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 4 },
 	confLabel: { fontSize: 10, fontWeight: "600", letterSpacing: 1.0 },
-	confRow: { flexDirection: "row", gap: 6 },
-	confStop: { flex: 1, borderWidth: 1, borderRadius: 7, paddingVertical: 6, alignItems: "center" },
+	confValue: { fontSize: 12, fontWeight: "700", minWidth: 34, textAlign: "right" },
+	sliderTouchArea: { height: 28, justifyContent: "center", position: "relative" },
+	sliderTrack: { height: 6, borderRadius: 99, borderWidth: 1, overflow: "hidden", position: "relative" },
+	sliderFill: { position: "absolute", left: 0, top: 0, bottom: 0, borderRadius: 99 },
+	sliderTick: { position: "absolute", top: 0, bottom: 0, width: 1.5 },
+	sliderThumb: {
+		position: "absolute",
+		width: 18,
+		height: 18,
+		borderRadius: 99,
+		borderWidth: 2,
+		marginLeft: -9,
+		top: 5,
+	},
+	sliderStopsRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+	sliderStopHit: { paddingVertical: 2, paddingHorizontal: 2 },
 	thinkingInput: { borderWidth: 1, borderRadius: 9, paddingHorizontal: 10, paddingVertical: 8, minHeight: 50, fontSize: 13 },
 	submitBtn: { borderRadius: 9, paddingVertical: 11, alignItems: "center", marginTop: 2 },
 	qExplainBox: { borderTopWidth: 1, paddingTop: 10, marginTop: 4, gap: 4 },

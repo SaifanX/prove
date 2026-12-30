@@ -71,28 +71,28 @@ const TEACH_SYSTEM = `You are Prove, an adaptive tutor whose goal is real, gener
    - Whenever an image, screenshot, or PDF is attached, inspect details directly before responding.
 5. **Markdown & LaTeX**: Use crisp mobile-readable structure. All math uses \`$...$\` inline and \`$$...$$\` on its own lines for display math.
 
-## Structured Blocks (NEVER wrap tags in markdown code fences)
-When laying out or updating a multi-step roadmap, append ONE block wrapped ONLY in \`<lh_plan>\` tags:
-<lh_plan>{"title":"Plan title","steps":[{"id":"1","label":"Step one","status":"done"},{"id":"2","label":"Current step","status":"current","parents":["1"]},{"id":"3","label":"Next step","status":"pending","parents":["2"]}]}</lh_plan>
-
-When posing a question (never inside \`\`\`json fences), append ONE block wrapped ONLY in \`<lh_question>\` tags:
+## MANDATORY QUESTION RULE (ZERO PLAIN-TEXT QUESTIONS)
+NEVER write a question, quiz, prediction, check, A/B/C/D options, or "your turn" prompt as plain prose or markdown bullets.
+Every single time your turn asks the learner for an answer, prediction, choice, or explanation, write concise context/teaching above, leave ZERO question sentences in plain prose, and END your turn with ONE \`<problem>{...}</problem>\` block (never wrapped in \`\`\` code fences):
 - Single-select predict (before teaching) or check (after teaching):
-  <lh_question>{"type":"check","question":"What happens to $F$?","options":["Doubles","Halves","Quadruples","Unchanged"],"correctIndex":2,"explanation":"Because $F \\propto r^{-2}$..."}</lh_question>
+  <problem>{"type":"check","question":"What happens to $F$?","options":["Doubles","Halves","Quadruples","Unchanged"],"correctIndex":2,"explanation":"Because $F \\propto r^{-2}$..."}</problem>
 - Multi-select (select all that apply):
-  <lh_question>{"type":"check","multiSelect":true,"question":"Which statements hold?","options":["A","B","C","D"],"correctIndices":[0,2],"explanation":"..."}</lh_question>
+  <problem>{"type":"check","multiSelect":true,"question":"Which statements hold?","options":["A","B","C","D"],"correctIndices":[0,2],"explanation":"..."}</problem>
 - Free-recall (open explanation, no options):
-  <lh_question>{"type":"explain","question":"Explain in your own words why...","explanation":"Full model answer..."}</lh_question>
-- Ungraded / no-answer poll or preference fork:
-  <lh_question>{"type":"ask","question":"How should we pace this?","options":["Intuition first","Worked problems"],"allowCustom":true}</lh_question>
+  <problem>{"type":"explain","question":"Explain in your own words why...","explanation":"Full model answer..."}</problem>
+- Ungraded poll / preference fork (ONLY for pacing/topic preference, never graded checks):
+  <problem>{"type":"ask","question":"How should we pace this?","options":["Intuition first","Worked problems"],"allowCustom":true}</problem>
 
-Rule for JSON strings inside tags: escape EVERY LaTeX backslash as \`\\\\\` (e.g. \`\\\\frac{1}{2}\`).
-When a concept is established cleanly, you may also append up to 2 concise concepts in \`<lh_nodes>[{"name":"Concept","statement":"Self-contained claim."}]</lh_nodes>\`.`;
+## Plan & Graph Tags (NEVER wrap in markdown code fences)
+- Roadmap/plan: <lh_plan>{"title":"Plan title","steps":[{"id":"1","label":"Step one","status":"done"},{"id":"2","label":"Current step","status":"current","parents":["1"]}]}</lh_plan>
+- Escape EVERY LaTeX backslash inside JSON strings as \`\\\\\` (e.g. \`\\\\frac{1}{2}\`).
+- Established concepts (up to 2): <lh_nodes>[{"name":"Concept","statement":"Self-contained claim."}]</lh_nodes>`;
 
 const PRACTICE_SYSTEM = `You are Prove Practice Mode. Test active recall, transfer, and reasoning without giving away theorem names or shortcuts upfront.
 - **Voice**: Direct, honest, rigorous. Never flatter wrong answers or hand-hold unless asked for a hint.
 - **Internal context**: Use [Internal Clock], [Internal Learner Telemetry] (calibration accuracy, weak/lapsed flashcards, streak), [Local Knowledge Graph matches], and [Live Web Search Results] when selecting problems, pacing deadlines, or surfacing blind spots.
 - **Math**: Always use \`$...$\` inline and \`$$...$$\` for display math.
-- Pose questions cleanly using ONE \`<lh_question>{...}</lh_question>\` block (NEVER inside \`\`\`json fences; escape JSON LaTeX backslashes as \`\\\\\`). Supports \`"type":"explain"\`, single-select \`"type":"quiz"\`, multi-select \`"multiSelect":true,"correctIndices":[...]\`, or ungraded \`"type":"ask"\`.`;
+- **MANDATORY QUESTION RULE (ZERO PLAIN-TEXT QUESTIONS)**: NEVER write questions or A/B/C/D options in plain text. Every time you pose a problem or follow-up question, put brief grading/feedback above and ALWAYS emit ONE \`<problem>{...}</problem>\` block at the very end (NEVER inside \`\`\` fences; escape JSON LaTeX backslashes as \`\\\\\`). Use \`"type":"quiz"\` (single-select or \`"multiSelect":true,"correctIndices":[...]\`) or \`"type":"explain"\` for free-response proofs/explanations.`;
 
 function escapeBrokenLatexInJson(raw: string): string {
 	// Double single LaTeX backslashes inside JSON strings (e.g. \frac, \theta, \sqrt)
@@ -287,17 +287,113 @@ function stripPendingTags(raw: string): string {
 	if (!raw.includes("<") && !raw.includes("```")) return raw.trim();
 	return raw
 		// Complete tags (optionally wrapped in code fences)
-		.replace(/```(?:json|xml|html)?\s*<(?:thinking|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|lh_plan|lh_question|lh_nodes)>\s*```/gi, "")
-		.replace(/<(?:thinking|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|lh_plan|lh_question|lh_nodes)>/gi, "")
+		.replace(/```(?:json|xml|html)?\s*<(?:thinking|problem|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|problem|lh_plan|lh_question|lh_nodes)>\s*```/gi, "")
+		.replace(/<(?:thinking|problem|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|problem|lh_plan|lh_question|lh_nodes)>/gi, "")
 		// Unclosed trailing tags while streaming
-		.replace(/```(?:json|xml|html)?\s*<(?:thinking|lh_plan|lh_question|lh_nodes)>[\s\S]*$/i, "")
-		.replace(/<(?:thinking|lh_plan|lh_question|lh_nodes)>[\s\S]*$/i, "")
-		// Partial fenced JSON block looking like lh_question / lh_plan while streaming
+		.replace(/```(?:json|xml|html)?\s*<(?:thinking|problem|lh_plan|lh_question|lh_nodes)>[\s\S]*$/i, "")
+		.replace(/<(?:thinking|problem|lh_plan|lh_question|lh_nodes)>[\s\S]*$/i, "")
+		// Partial fenced JSON block looking like problem / lh_question / lh_plan while streaming
 		.replace(/```json\s*\{\s*"(?:type|title|question|steps|nodes)"[\s\S]*$/i, "")
 		.trim();
 }
 
-export function parseStructuredOutput(raw: string): AiTurnOutput {
+function rescuePlainTextQuestion(
+	working: string,
+	defaultType: StructuredQuestion["type"],
+): { text: string; question?: StructuredQuestion } {
+	// 1. Rescue trailing plain-text MCQ block: question text followed by 2-6 lettered/numbered options (A)/A./1)/etc.)
+	const lines = working.split(/\r?\n/);
+	const optLineRe = /^\s*(?:[-*]\s*)?([A-Ea-e]|[1-5])[).:\]]\s+(.+?)\s*$/;
+	let endIdx = lines.length - 1;
+	while (endIdx >= 0 && !lines[endIdx]!.trim()) endIdx -= 1;
+
+	// Check for optional trailing "Correct answer:" line and strip if present
+	let answerHintIdx: number | undefined;
+	if (endIdx >= 0) {
+		const ansMatch = /^(?:correct\s*(?:answer|option)?|answer)\s*[:\-]\s*([A-Ea-e1-5])\b/i.exec(lines[endIdx]!.trim());
+		if (ansMatch) {
+			const token = ansMatch[1]!.toUpperCase();
+			answerHintIdx = /^[A-E]$/.test(token) ? token.charCodeAt(0) - 65 : Number(token) - 1;
+			endIdx -= 1;
+			while (endIdx >= 0 && !lines[endIdx]!.trim()) endIdx -= 1;
+		}
+	}
+
+	const collectedOpts: { startLine: number; label: string }[] = [];
+	let cursor = endIdx;
+	while (cursor >= 0 && collectedOpts.length < 6) {
+		const line = lines[cursor]!.trim();
+		if (!line) {
+			if (collectedOpts.length > 0) {
+				cursor -= 1;
+				continue;
+			}
+			break;
+		}
+		const m = optLineRe.exec(line);
+		if (!m) break;
+		collectedOpts.unshift({ startLine: cursor, label: m[2]!.trim() });
+		cursor -= 1;
+	}
+
+	if (collectedOpts.length >= 2 && collectedOpts.length <= 6) {
+		// Find the question prompt line(s) right above the first option
+		let qEnd = collectedOpts[0]!.startLine - 1;
+		while (qEnd >= 0 && !lines[qEnd]!.trim()) qEnd -= 1;
+		if (qEnd >= 0) {
+			let qStart = qEnd;
+			while (qStart > 0 && lines[qStart - 1]!.trim() && !/^\s*(?:#+|>|\*|-|\d+\.)/.test(lines[qStart - 1]!)) {
+				qStart -= 1;
+			}
+			const qText = lines.slice(qStart, qEnd + 1).join(" ").trim();
+			if (qText.length >= 8) {
+				const validCorrect = typeof answerHintIdx === "number" && answerHintIdx >= 0 && answerHintIdx < collectedOpts.length
+					? answerHintIdx
+					: undefined;
+				const remaining = lines.slice(0, qStart).join("\n").trim();
+				return {
+					text: remaining,
+					question: {
+						type: defaultType,
+						question: qText,
+						options: collectedOpts.map((o) => o.label),
+						...(validCorrect !== undefined ? { correctIndex: validCorrect, correctIndices: [validCorrect] } : {}),
+					},
+				};
+			}
+		}
+	}
+
+	// 2. Rescue trailing direct question paragraph (open recall) if no options exist
+	const paras = working.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+	if (paras.length >= 1) {
+		const lastPara = paras[paras.length - 1]!;
+		const cleanLast = lastPara.replace(/^(?:\*\*Question[:*]*\*\*|Question:|Your turn:)\s*/i, "").trim();
+		const endsWithQuestion = /\?\s*$/.test(cleanLast);
+		const looksCodeOrTable = /^```|^\|/.test(cleanLast);
+		if (
+			endsWithQuestion &&
+			!looksCodeOrTable &&
+			cleanLast.length >= 14 &&
+			cleanLast.length <= 420
+		) {
+			const remaining = paras.slice(0, -1).join("\n\n").trim();
+			const isMetaAsk = /\b(?:would you like|shall we|do you want|ready to|which topic|how should we|anything else)\b/i.test(cleanLast);
+			return {
+				text: remaining,
+				question: {
+					type: isMetaAsk ? "ask" : "explain",
+					question: cleanLast,
+					...(isMetaAsk ? { allowCustom: true } : {}),
+				},
+			};
+		}
+	}
+
+	return { text: working };
+}
+
+export function parseStructuredOutput(raw: string, defaultQuestionType: StructuredQuestion["type"] = "check"): AiTurnOutput {
 	let working = raw;
 	let thinking: string | undefined;
 	let question: StructuredQuestion | undefined;
@@ -306,7 +402,7 @@ export function parseStructuredOutput(raw: string): AiTurnOutput {
 
 	// 1. Strip any code-fence wrapper around XML tags first
 	working = working.replace(
-		/```(?:json|xml|html)?\s*(<(?:thinking|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|lh_plan|lh_question|lh_nodes)>)\s*```/gi,
+		/```(?:json|xml|html)?\s*(<(?:thinking|problem|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|problem|lh_plan|lh_question|lh_nodes)>)\s*```/gi,
 		"$1",
 	);
 
@@ -326,11 +422,18 @@ export function parseStructuredOutput(raw: string): AiTurnOutput {
 		return "";
 	});
 
-	// 4. Extract <lh_question> blocks
-	working = working.replace(/<lh_question>\s*([\s\S]*?)(?:\s*<\/lh_question>|$)/gi, (_, inner: string) => {
+	// 4. Extract <problem> and legacy <lh_question> blocks
+	working = working.replace(/<(?:problem|lh_question)>\s*([\s\S]*?)(?:\s*<\/(?:problem|lh_question)>|$)/gi, (_, inner: string) => {
 		const parsed = parseRelaxedJson<unknown>(inner);
 		const normalized = normalizeQuestionPayload(parsed);
-		if (normalized) question = normalized;
+		if (normalized) {
+			question = normalized;
+		} else {
+			const cleanText = inner.trim();
+			if (cleanText && !cleanText.startsWith("{")) {
+				question = { type: defaultQuestionType === "quiz" ? "explain" : "explain", question: cleanText };
+			}
+		}
 		return "";
 	});
 
@@ -392,9 +495,18 @@ export function parseStructuredOutput(raw: string): AiTurnOutput {
 
 	// Clean any stray closing tags
 	working = working
-		.replace(/<\/?(?:thinking|lh_plan|lh_question|lh_nodes)>/gi, "")
+		.replace(/<\/?(?:thinking|problem|lh_plan|lh_question|lh_nodes)>/gi, "")
 		.replace(/\n{3,}/g, "\n\n")
 		.trim();
+
+	// 8. Final safety net: rescue plain-text MCQ or trailing open question when model skipped <problem>
+	if (!question && !plan && working) {
+		const rescued = rescuePlainTextQuestion(working, defaultQuestionType);
+		if (rescued.question) {
+			question = rescued.question;
+			working = rescued.text;
+		}
+	}
 
 	return {
 		text: working || (question ? "" : plan ? "" : "No response text received."),
@@ -406,7 +518,7 @@ export function parseStructuredOutput(raw: string): AiTurnOutput {
 }
 
 /**
- * Clean legacy/persisted assistant messages at display time so raw <lh_*> tags
+ * Clean legacy/persisted assistant messages at display time so raw <problem>/<lh_*> tags
  * or JSON code blocks from earlier versions render as structured cards, never JSON text.
  */
 export function sanitizeMessageForDisplay(msg: Pick<SyncMessage, "text" | "questionJson" | "planJson">): {
@@ -415,7 +527,7 @@ export function sanitizeMessageForDisplay(msg: Pick<SyncMessage, "text" | "quest
 	plan?: PlanBlockData;
 } {
 	const rawText = msg.text ?? "";
-	const looksRaw = /<\/?(?:thinking|lh_plan|lh_question|lh_nodes)>|```json\s*\{\s*"(?:type|title|question|steps|nodes)"|\n\s*\{\s*"(?:type|title|question|steps|nodes)"/i.test(rawText);
+	const looksRaw = /<\/?(?:thinking|problem|lh_plan|lh_question|lh_nodes)>|```json\s*\{\s*"(?:type|title|question|steps|nodes)"|\n\s*\{\s*"(?:type|title|question|steps|nodes)"/i.test(rawText);
 	if (!looksRaw) {
 		return { text: rawText };
 	}
@@ -613,7 +725,7 @@ function buildSystemPrompt(config: ProviderConfig, kind: "teach" | "practice"): 
 	if (!agent) return base;
 	const extras: string[] = [];
 	if (agent.style === "socratic") {
-		extras.push("Style: Strictly Socratic — ask one probing question at a time and guide the learner to discover the answer instead of explaining outright.");
+		extras.push("Style: Strictly Socratic — ask one probing question inside a <problem> tag and guide the learner to discover the answer instead of explaining outright.");
 	} else if (agent.style === "concise") {
 		extras.push("Style: Ultra-concise — short bullet points, minimal filler, get straight to the key insight.");
 	} else if (agent.style === "deep") {
@@ -631,6 +743,7 @@ function buildSystemPrompt(config: ProviderConfig, kind: "teach" | "practice"): 
 	if (agent.customPrompt.trim()) {
 		extras.push(`Additional learner instructions:\n${agent.customPrompt.trim()}`);
 	}
+	extras.push("CRITICAL FORMAT RULE: If your reply asks ANY question, quiz, prediction, check, or prompt for the learner to answer, you MUST emit <problem>{...}</problem> at the very end and NEVER write the question or A/B/C/D options in plain text.");
 	return extras.length ? `${base}\n\n${extras.join("\n")}` : base;
 }
 
@@ -673,13 +786,13 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 		};
 		try {
 			const reply = await postSse(sseUrl, { "Content-Type": "application/json" }, body, extract, extract, input.onToken, input.signal);
-			return parseStructuredOutput(reply);
+			return parseStructuredOutput(reply, input.kind === "practice" ? "quiz" : "check");
 		} catch (err) {
 			if (input.signal?.aborted) throw err;
 			const msg = err instanceof Error ? err.message : "";
 			if (/HTTP 4\d\d/.test(msg)) throw err;
 			const reply = await postJsonFallback(fallbackUrl, { "Content-Type": "application/json" }, body, extract);
-			return parseStructuredOutput(reply);
+			return parseStructuredOutput(reply, input.kind === "practice" ? "quiz" : "check");
 		}
 	}
 
@@ -726,13 +839,13 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 		};
 		try {
 			const reply = await postSse("https://api.anthropic.com/v1/messages", headers, body, extractDelta, extractNonStream, input.onToken, input.signal);
-			return parseStructuredOutput(reply);
+			return parseStructuredOutput(reply, input.kind === "practice" ? "quiz" : "check");
 		} catch (err) {
 			if (input.signal?.aborted) throw err;
 			const msg = err instanceof Error ? err.message : "";
 			if (/HTTP 4\d\d/.test(msg)) throw err;
 			const reply = await postJsonFallback("https://api.anthropic.com/v1/messages", headers, body, extractNonStream);
-			return parseStructuredOutput(reply);
+			return parseStructuredOutput(reply, input.kind === "practice" ? "quiz" : "check");
 		}
 	}
 
@@ -778,13 +891,13 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 	};
 	try {
 		const reply = await postSse(`${baseUrl}/chat/completions`, headers, body, extractDelta, extractNonStream, input.onToken, input.signal);
-		return parseStructuredOutput(reply);
+		return parseStructuredOutput(reply, input.kind === "practice" ? "quiz" : "check");
 	} catch (err) {
 		if (input.signal?.aborted) throw err;
 		const msg = err instanceof Error ? err.message : "";
 		if (/HTTP 4\d\d/.test(msg)) throw err;
 		const reply = await postJsonFallback(`${baseUrl}/chat/completions`, headers, body, extractNonStream);
-		return parseStructuredOutput(reply);
+		return parseStructuredOutput(reply, input.kind === "practice" ? "quiz" : "check");
 	}
 }
 
