@@ -49,20 +49,72 @@ type RefreshResult =
 	| { kind: "rotated"; tokens: AuthTokens }
 	| { kind: "noSession" };
 
-function formatAuthError(code?: string, fallback?: string): string {
+const COMMON_WEAK_PASSWORDS = new Set([
+	"password",
+	"password123",
+	"12345678",
+	"123456789",
+	"qwerty123",
+	"learnharness",
+	"letmein123",
+]);
+
+const signUpAttemptLog: number[] = [];
+const SIGNUP_MAX_ATTEMPTS = 5;
+const SIGNUP_WINDOW_MS = 10 * 60 * 1000;
+
+export function evaluateMobilePasswordStrength(password: string, username: string): {
+	label: "Too short" | "Weak" | "Fair" | "Strong";
+	score: number;
+	error?: string;
+} {
+	if (password.length < 8) return { label: "Too short", score: 0, error: "Password must be at least 8 characters." };
+	if (password.trim() !== password) return { label: "Weak", score: 0, error: "Password cannot start or end with spaces." };
+	const lower = password.toLowerCase();
+	if (COMMON_WEAK_PASSWORDS.has(lower)) return { label: "Weak", score: 1, error: "Password is too common. Choose a stronger one." };
+	if (username.trim().length >= 3 && lower.includes(username.trim().toLowerCase())) {
+		return { label: "Weak", score: 1, error: "Password cannot contain your username." };
+	}
+	let checks = 0;
+	if (/[a-z]/.test(password) && /[A-Z]/.test(password)) checks += 1;
+	if (/\d/.test(password)) checks += 1;
+	if (/[^a-zA-Z0-9]/.test(password)) checks += 1;
+	if (password.length >= 12) checks += 1;
+	if (checks >= 3) return { label: "Strong", score: 3 };
+	if (checks >= 1) return { label: "Fair", score: 2 };
+	return { label: "Weak", score: 1 };
+}
+
+function formatAuthError(code?: string, fallback?: string, retryAfterMs?: number): string {
 	switch (code) {
+		case "INVALID_CREDENTIALS":
 		case "invalidCredentials":
 			return "Incorrect username or password.";
+		case "USER_NOT_FOUND":
+			return "No account exists with that username.";
+		case "USERNAME_TAKEN":
 		case "usernameTaken":
 			return "That username is already taken.";
+		case "USERNAME_TOO_SHORT":
+		case "USERNAME_TOO_LONG":
+		case "USERNAME_HAS_INVALID_CHARACTERS":
+		case "USERNAME_HAS_SURROUNDING_WHITESPACE":
 		case "invalidUsername":
-			return "Use a valid username (letters, numbers, underscores, or hyphens).";
+			return "Use 3–32 characters (letters, numbers, _ or -).";
+		case "PASSWORD_TOO_COMMON":
+			return "That password is too common. Pick something more unique.";
+		case "PASSWORD_TOO_SHORT":
+		case "PASSWORD_TOO_LONG":
+		case "PASSWORD_HAS_SURROUNDING_WHITESPACE":
 		case "weakPassword":
 		case "passwordTooShort":
-			return "Password is too short or weak. Try at least 8 characters.";
+			return "Password must be 8+ characters without leading/trailing spaces.";
+		case "RATE_LIMITED":
 		case "rateLimited":
 		case "tooManyAttempts":
-			return "Too many attempts. Please wait a moment and try again.";
+			return retryAfterMs
+				? `Too many attempts. Wait ${Math.ceil(retryAfterMs / 1000)}s and try again.`
+				: "Too many attempts. Please wait a moment and try again.";
 		default:
 			return fallback || code || "Authentication failed. Please try again.";
 	}
@@ -160,18 +212,33 @@ export async function convexSignUp(
 	password: string,
 ): Promise<{ ok: true; session: ConvexSession } | { ok: false; error: string }> {
 	const cleanUser = username.trim();
-	if (!cleanUser) return { ok: false, error: "Enter a username." };
-	if (!password) return { ok: false, error: "Enter a password." };
+	if (!/^[a-zA-Z0-9_-]{3,32}$/.test(cleanUser)) {
+		return { ok: false, error: "Username must be 3–32 characters (letters, numbers, _ or -)." };
+	}
+	const strength = evaluateMobilePasswordStrength(password, cleanUser);
+	if (strength.error) {
+		return { ok: false, error: strength.error };
+	}
+	const now = Date.now();
+	while (signUpAttemptLog.length > 0 && now - signUpAttemptLog[0]! > SIGNUP_WINDOW_MS) {
+		signUpAttemptLog.shift();
+	}
+	if (signUpAttemptLog.length >= SIGNUP_MAX_ATTEMPTS) {
+		const waitSec = Math.max(1, Math.ceil((SIGNUP_WINDOW_MS - (now - signUpAttemptLog[0]!)) / 1000));
+		return { ok: false, error: `Too many account creation attempts. Try again in ${waitSec}s.` };
+	}
+	signUpAttemptLog.push(now);
+
 	try {
 		const result = await callConvex<AuthMethodResult>("mutation", "auth:signUpWithUsernamePassword", {
 			username: cleanUser,
 			password,
 		});
 		if (result.status !== "complete" || !("tokens" in result) || !result.tokens) {
-			const ue = "userError" in result ? result.userError : undefined;
+			const ue = ("userError" in result ? result.userError : undefined) as { error?: string; message?: string; retryAfterMs?: number } | undefined;
 			return {
 				ok: false,
-				error: formatAuthError(ue?.error, ue?.message),
+				error: formatAuthError(ue?.error, ue?.message, ue?.retryAfterMs),
 			};
 		}
 		const session = makeSession(result.tokens, cleanUser);

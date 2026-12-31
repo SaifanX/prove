@@ -118,19 +118,55 @@ function normalizeDesktopPlan(args: Record<string, unknown>): string | undefined
 	return steps.length > 0 ? JSON.stringify({ title, steps }) : undefined;
 }
 
-function extractMessageParts(msg: LhMessage): { text: string; questionJson?: string; planJson?: string } {
+function stripLegacySyncThinkingSuffix(text: string): string {
+	return text.replace(/\n*\s*_\(Thinking:\s*[\s\S]*?\)_\s*$/i, "").trim();
+}
+
+function summarizeSyncedQuestionText(questionJson: string): string {
+	try {
+		const q = JSON.parse(questionJson) as { question?: unknown; options?: unknown[] };
+		const prompt = typeof q.question === "string" ? q.question.trim() : "";
+		if (!prompt) return "Question";
+		const opts = Array.isArray(q.options) && q.options.length > 0
+			? `\n${q.options.map((o, i) => `- ${typeof o === "string" ? o : (o as { label?: string })?.label ?? `Option ${i + 1}`}`).join("\n")}`
+			: "";
+		return `${prompt}${opts}`;
+	} catch {
+		return "Question";
+	}
+}
+
+function summarizeSyncedPlanText(planJson: string): string {
+	try {
+		const p = JSON.parse(planJson) as { title?: unknown; steps?: { label?: unknown; status?: unknown }[] };
+		const title = typeof p.title === "string" && p.title.trim() ? p.title.trim() : "Learning Plan";
+		const steps = Array.isArray(p.steps) ? p.steps : [];
+		if (steps.length === 0) return title;
+		const lines = steps.map((s, i) => `${i + 1}. ${String(s.label ?? "").trim()}`);
+		return `**${title}**\n${lines.join("\n")}`;
+	} catch {
+		return "Learning Plan";
+	}
+}
+
+function extractMessageParts(msg: LhMessage): { text: string; questionJson?: string; planJson?: string; thinking?: string } {
 	const raw = msg as { content?: unknown };
-	if (typeof raw.content === "string") return { text: raw.content };
+	if (typeof raw.content === "string") {
+		return { text: stripLegacySyncThinkingSuffix(raw.content) };
+	}
 	if (!Array.isArray(raw.content)) return { text: "" };
 	const texts: string[] = [];
+	const thinkings: string[] = [];
 	let questionJson: string | undefined;
 	let planJson: string | undefined;
 
 	for (const p of raw.content) {
 		if (!p || typeof p !== "object") continue;
-		const part = p as { type?: string; text?: string; name?: string; arguments?: Record<string, unknown> };
+		const part = p as { type?: string; text?: string; thinking?: string; name?: string; arguments?: Record<string, unknown> };
 		if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
-			texts.push(part.text.trim());
+			texts.push(stripLegacySyncThinkingSuffix(part.text.trim()));
+		} else if (part.type === "thinking" && typeof part.thinking === "string" && part.thinking.trim()) {
+			thinkings.push(part.thinking.trim());
 		} else if (part.type === "toolCall" && part.name && part.arguments) {
 			const args = part.arguments;
 			if ((part.name === "plan" || part.name === "update_plan" || part.name === "set_plan")) {
@@ -188,7 +224,12 @@ function extractMessageParts(msg: LhMessage): { text: string; questionJson?: str
 		}
 	}
 
-	return { text: texts.join("\n\n").trim(), questionJson, planJson };
+	return {
+		text: texts.filter(Boolean).join("\n\n").trim(),
+		questionJson,
+		planJson,
+		...(thinkings.length > 0 ? { thinking: thinkings.join("\n\n") } : {}),
+	};
 }
 
 function toSyncChat(record: ChatRecord): SyncChat {
@@ -196,7 +237,7 @@ function toSyncChat(record: ChatRecord): SyncChat {
 	for (const msg of record.messages) {
 		const m = msg as { role?: string; timestamp?: number; id?: string };
 		if (m.role !== "user" && m.role !== "assistant") continue;
-		const { text, questionJson, planJson } = extractMessageParts(msg);
+		const { text, questionJson, planJson, thinking } = extractMessageParts(msg);
 		if (!text && !questionJson && !planJson) continue;
 		const id = typeof m.id === "string" && m.id ? m.id : `${record.id}_${messages.length}`;
 		const createdAt = typeof m.timestamp === "number" ? new Date(m.timestamp).toISOString() : record.updatedAt;
@@ -207,6 +248,7 @@ function toSyncChat(record: ChatRecord): SyncChat {
 			createdAt,
 			...(questionJson ? { questionJson } : {}),
 			...(planJson ? { planJson } : {}),
+			...(thinking ? { thinking } : {}),
 		});
 	}
 	return {
@@ -221,15 +263,31 @@ function toSyncChat(record: ChatRecord): SyncChat {
 
 function toNativeMessage(m: SyncMessage): LhMessage {
 	const timestamp = Date.parse(m.createdAt) || Date.now();
-	const metaText = m.thinking
-		? `${m.text}\n\n_(Thinking: ${m.thinking}${typeof m.confidence === "number" ? ` · Confidence: ${m.confidence}%` : ""})_`
-		: m.text;
-	if (m.role === "user") {
-		return { role: "user", content: metaText, timestamp } as unknown as LhMessage;
+	const parts: string[] = [];
+	if (m.text.trim()) parts.push(stripLegacySyncThinkingSuffix(m.text));
+	if (m.role === "assistant" && m.planJson && !m.text.trim()) {
+		parts.push(summarizeSyncedPlanText(m.planJson));
 	}
+	if (m.role === "assistant" && m.questionJson) {
+		const qSummary = summarizeSyncedQuestionText(m.questionJson);
+		if (qSummary && !parts.some((p) => p.includes(qSummary.slice(0, 40)))) {
+			parts.push(qSummary);
+		}
+	}
+	const visibleText = parts.join("\n\n").trim() || m.text || (m.role === "assistant" ? "Assistant response" : "");
+
+	if (m.role === "user") {
+		return { id: m.id, role: "user", content: visibleText, timestamp } as unknown as LhMessage;
+	}
+	const content: Record<string, unknown>[] = [];
+	if (m.thinking?.trim()) {
+		content.push({ type: "thinking", thinking: m.thinking.trim() });
+	}
+	content.push({ type: "text", text: visibleText });
 	return {
+		id: m.id,
 		role: "assistant",
-		content: [{ type: "text", text: metaText }],
+		content,
 		timestamp,
 		api: "mobile-sync",
 		provider: "mobile",
@@ -483,11 +541,18 @@ export function mergeSyncBundle(bundle: SyncBundle): SyncMergeResult {
 			chatsMerged += 1;
 		}
 		if (added > 0) {
+			const msgSig = (m: SyncMessage) =>
+				`${m.role}::${stripLegacySyncThinkingSuffix(m.text).replace(/\s+/g, " ").trim()}`;
 			const existingIds = new Set(localSync.messages.map((m) => m.id));
-			const existingSigs = new Set(localSync.messages.map((m) => `${m.role}::${m.text.trim()}`));
-			const appended = chat.messages
-				.filter((m) => !existingIds.has(m.id) && !existingSigs.has(`${m.role}::${m.text.trim()}`))
-				.map(toNativeMessage);
+			const existingSigs = new Set(localSync.messages.map(msgSig));
+			const seenAppendedSigs = new Set<string>();
+			const appended: LhMessage[] = [];
+			for (const m of chat.messages) {
+				const sig = msgSig(m);
+				if (existingIds.has(m.id) || existingSigs.has(sig) || seenAppendedSigs.has(sig)) continue;
+				seenAppendedSigs.add(sig);
+				appended.push(toNativeMessage(m));
+			}
 			if (appended.length > 0) {
 				stores.chatStore.saveMessages(existing.id, [...existing.messages, ...appended]);
 				chatsMerged += 1;

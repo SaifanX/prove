@@ -7,6 +7,7 @@ import {
 	listFlashcards,
 	listGraphChains,
 	listGraphNodes,
+	listSideThreads,
 } from "../db/store";
 import type { ProviderConfig } from "../types";
 import { resolveMobileSlashDirective } from "./skills";
@@ -15,6 +16,7 @@ export interface ToolTrace {
 	usedGraph: number;
 	usedSessions: number;
 	usedWeb: number;
+	usedSideChats: number;
 	usedInternal: boolean;
 	activeSkill?: string;
 }
@@ -236,8 +238,35 @@ async function runTavilySearch(query: string, apiKey: string): Promise<{ text: s
 	}
 }
 
+/** Format recent side-question threads in the active session so the main AI knows what the learner clarified on the side. */
+async function buildSideChatContext(chatId?: string): Promise<{ text: string; count: number }> {
+	if (!chatId || chatId === "__draft__") return { text: "", count: 0 };
+	try {
+		const threads = await listSideThreads(chatId);
+		const nonEmpty = threads.filter((t) => t.messages.length > 0);
+		if (nonEmpty.length === 0) return { text: "", count: 0 };
+		const recent = [...nonEmpty]
+			.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+			.slice(0, 4);
+		const blocks = recent.map((t) => {
+			const turns = t.messages
+				.slice(-4)
+				.map((m) => `${m.role === "user" ? "Learner" : "Side tutor"}: ${m.text.replace(/\s+/g, " ").slice(0, 220)}`)
+				.join(" | ");
+			const excerpt = t.anchorExcerpt ? `Re: "${t.anchorExcerpt.slice(0, 70)}" -> ` : "";
+			return `- ${excerpt}${turns}`;
+		});
+		return {
+			text: `[Recent Side-Chat Questions in This Lesson — incorporate seamlessly if relevant]\n${blocks.join("\n")}`,
+			count: nonEmpty.length,
+		};
+	} catch {
+		return { text: "", count: 0 };
+	}
+}
+
 /**
- * Run enabled mobile agent tools (Graph Query, Session Search, Web Search)
+ * Run enabled mobile agent tools (Graph Query, Session Search, Side-Chat Context, Web Search)
  * and return grounded context + usage counts to inject into the tutor turn.
  */
 export async function buildToolContext(
@@ -255,6 +284,7 @@ export async function buildToolContext(
 		usedGraph: 0,
 		usedSessions: 0,
 		usedWeb: 0,
+		usedSideChats: 0,
 		usedInternal: true,
 		...(slashMatch ? { activeSkill: slashMatch.skill?.name ?? slashMatch.command.title } : {}),
 	};
@@ -262,6 +292,12 @@ export async function buildToolContext(
 	const tasks: Promise<void>[] = [
 		buildStudyProfileContext().then((r) => {
 			if (r) parts.push(r);
+		}),
+		buildSideChatContext(activeChatId).then((r) => {
+			if (r.text) {
+				parts.push(r.text);
+				trace.usedSideChats = r.count;
+			}
 		}),
 	];
 

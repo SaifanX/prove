@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
 	ActivityIndicator,
 	KeyboardAvoidingView,
@@ -15,7 +15,7 @@ import { StatusBar } from "expo-status-bar";
 import { Eye, EyeOff } from "lucide-react-native";
 import { LhMark } from "../components/LhMark";
 import { useTheme } from "../theme/themes";
-import { convexSignIn, convexSignUp, type ConvexSession } from "../lib/convex-auth";
+import { convexSignIn, convexSignUp, evaluateMobilePasswordStrength, type ConvexSession } from "../lib/convex-auth";
 import { useKeyboardHeight } from "../lib/useKeyboardHeight";
 
 export function AuthScreen({
@@ -30,13 +30,23 @@ export function AuthScreen({
 	const [mode, setMode] = useState<"signup" | "signin">("signup");
 	const [username, setUsername] = useState("");
 	const [password, setPassword] = useState("");
+	const [confirmPassword, setConfirmPassword] = useState("");
 	const [showPassword, setShowPassword] = useState(false);
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
+	const strength = useMemo(
+		() => evaluateMobilePasswordStrength(password, username),
+		[password, username],
+	);
+
 	const submit = async () => {
 		if (pending) return;
 		setError(null);
+		if (mode === "signup" && password !== confirmPassword) {
+			setError("Passwords do not match.");
+			return;
+		}
 		setPending(true);
 		try {
 			const res =
@@ -135,7 +145,20 @@ export function AuthScreen({
 						</View>
 
 						<View style={styles.field}>
-							<Text style={[styles.label, { color: theme.textMuted }]}>PASSWORD</Text>
+							<View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+								<Text style={[styles.label, { color: theme.textMuted }]}>PASSWORD</Text>
+								{mode === "signup" && password.length > 0 && (
+									<Text
+										style={{
+											fontSize: 10,
+											fontWeight: "700",
+											color: strength.score >= 3 ? theme.success : strength.score === 2 ? theme.accent : theme.error,
+										}}
+									>
+										{strength.label}
+									</Text>
+								)}
+							</View>
 							<View
 								style={[
 									styles.passwordRow,
@@ -152,8 +175,10 @@ export function AuthScreen({
 									autoCorrect={false}
 									autoComplete={mode === "signup" ? "new-password" : "current-password"}
 									textContentType={mode === "signup" ? "newPassword" : "password"}
-									returnKeyType="go"
-									onSubmitEditing={() => void submit()}
+									returnKeyType={mode === "signup" ? "next" : "go"}
+									onSubmitEditing={() => {
+										if (mode === "signin") void submit();
+									}}
 									style={[styles.passwordInput, { color: theme.text }]}
 								/>
 								<Pressable
@@ -170,6 +195,27 @@ export function AuthScreen({
 								</Pressable>
 							</View>
 						</View>
+
+						{mode === "signup" && (
+							<View style={styles.field}>
+								<Text style={[styles.label, { color: theme.textMuted }]}>CONFIRM PASSWORD</Text>
+								<TextInput
+									value={confirmPassword}
+									onChangeText={setConfirmPassword}
+									placeholder="Re-enter your password"
+									placeholderTextColor={theme.textMuted}
+									secureTextEntry={!showPassword}
+									autoCapitalize="none"
+									autoCorrect={false}
+									returnKeyType="go"
+									onSubmitEditing={() => void submit()}
+									style={[
+										styles.input,
+										{ backgroundColor: theme.background, borderColor: theme.border, color: theme.text },
+									]}
+								/>
+							</View>
+						)}
 
 						{error ? (
 							<View style={[styles.errorBox, { borderColor: theme.error, backgroundColor: theme.background }]}>

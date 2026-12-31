@@ -88,7 +88,6 @@ import {
 } from "../ai/providers";
 import { buildToolContext } from "../ai/tools";
 import {
-	MOBILE_FOLLOWUP_SUGGESTIONS,
 	matchMobileSlashCommands,
 	type MobileSlashCommand,
 } from "../ai/skills";
@@ -857,6 +856,7 @@ const MessageRow = React.memo(function MessageRow({
 	onOpenSideChat,
 	onCopyText,
 	onRegenerate,
+	onFocusPlanStep,
 }: {
 	item: SyncMessage;
 	isLastAssistant: boolean;
@@ -870,6 +870,7 @@ const MessageRow = React.memo(function MessageRow({
 	onOpenSideChat: (item: SyncMessage) => void;
 	onCopyText: (text: string) => void;
 	onRegenerate: () => void;
+	onFocusPlanStep?: (label: string, index: number) => void;
 }) {
 	const { theme } = useTheme();
 	const [showThinking, setShowThinking] = useState(false);
@@ -1015,7 +1016,16 @@ const MessageRow = React.memo(function MessageRow({
 					) : null}
 				</Pressable>
 			) : null}
-			{parsedPlan && <PlanGraphBlock plan={parsedPlan} />}
+			{parsedPlan && (
+				<PlanGraphBlock
+					plan={parsedPlan}
+					onFocusStep={
+						onFocusPlanStep
+							? (step, idx) => onFocusPlanStep(step.label, idx)
+							: undefined
+					}
+				/>
+			)}
 			{sanitized.text ? <MarkdownText content={sanitized.text} /> : null}
 			{/* Active unanswered question sits in the Question Dock replacing composer; once answered or dismissed, it moves cleanly in transcript */}
 			{parsedQ && isAnsweredOrDismissed && (
@@ -1474,6 +1484,7 @@ export function ChatScreen({
 			const steps: AgentStepItem[] = [];
 			if (trace.activeSkill) steps.push({ label: "Teaching skill", detail: trace.activeSkill, status: "done" });
 			steps.push({ label: "Internal telemetry", detail: "Clock, streak & flashcards", status: "done" });
+			if (trace.usedSideChats > 0) steps.push({ label: "Side-chat context", detail: `${trace.usedSideChats} thread${trace.usedSideChats === 1 ? "" : "s"}`, status: "done" });
 			if (trace.usedGraph > 0) steps.push({ label: "Knowledge graph", detail: `${trace.usedGraph} matched node${trace.usedGraph === 1 ? "" : "s"}`, status: "done" });
 			if (trace.usedSessions > 0) steps.push({ label: "Past sessions", detail: `${trace.usedSessions} snippet${trace.usedSessions === 1 ? "" : "s"}`, status: "done" });
 			if (trace.usedWeb > 0) {
@@ -1859,9 +1870,12 @@ export function ChatScreen({
 				}}
 				onCopyText={(t) => void handleCopyText(t)}
 				onRegenerate={handleRegenerate}
+				onFocusPlanStep={(label, stepIdx) => {
+					if (!sending) void sendTurn(`Focus on step ${stepIdx}: ${label}`);
+				}}
 			/>
 		),
-		[lastAssistantId, answeredIds, activeFindMsgId, sideCountByMsg, sending, handleSubmitQuestionAnswer, handleMakeFlashcard, handleQuickSaveCard, handleCopyText, handleRegenerate],
+		[lastAssistantId, answeredIds, activeFindMsgId, sideCountByMsg, sending, handleSubmitQuestionAnswer, handleMakeFlashcard, handleQuickSaveCard, handleCopyText, handleRegenerate, sendTurn],
 	);
 
 	const chatChars = useMemo(
@@ -2221,9 +2235,9 @@ export function ChatScreen({
 								</View>
 							);
 						}
-						if (!sending && !input.trim() && !image && !pdf && (chat?.messages.length ?? 0) > 0) {
+						if (!sending && !input.trim() && !image && !pdf) {
 							return (
-								<View style={{ gap: 5 }}>
+								<View style={{ gap: 4 }}>
 									{lastToolNote && (
 										<View style={[styles.toolTimelinePill, { borderColor: theme.hairline, backgroundColor: theme.surface }]}>
 											<Wrench color={theme.textMuted} size={11} />
@@ -2232,33 +2246,19 @@ export function ChatScreen({
 											</Text>
 										</View>
 									)}
-									<ScrollView
-										horizontal
-										showsHorizontalScrollIndicator={false}
-										keyboardShouldPersistTaps="handled"
-										contentContainerStyle={styles.suggestRow}
+									<Pressable
+										onPress={() => {
+											haptic.select();
+											setSlashDismissedFor(null);
+											setInput("/");
+										}}
+										hitSlop={6}
+										style={{ paddingHorizontal: 4, paddingVertical: 2 }}
 									>
-										{MOBILE_FOLLOWUP_SUGGESTIONS.map((s) => (
-											<Pressable
-												key={s.command}
-												onPress={() => {
-													haptic.select();
-													void sendTurn(s.command);
-												}}
-												style={({ pressed }) => [
-													styles.suggestChip,
-													{
-														borderColor: theme.hairline,
-														backgroundColor: theme.surface,
-														opacity: pressed ? 0.72 : 1,
-													},
-												]}
-											>
-												<Text style={{ fontSize: 11, fontWeight: "600", color: theme.text }}>{s.label}</Text>
-												<Text style={{ fontSize: 10, color: theme.textMuted }}>{s.command}</Text>
-											</Pressable>
-										))}
-									</ScrollView>
+										<Text style={{ fontSize: 11, color: theme.textMuted }}>
+											Type <Text style={{ fontWeight: "700", color: theme.text }}>/</Text> for lesson commands
+										</Text>
+									</Pressable>
 								</View>
 							);
 						}
@@ -2381,32 +2381,13 @@ export function ChatScreen({
 					</View>
 					<ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16 }}>
 						{latestPlan ? (
-							<>
-								<PlanGraphBlock plan={latestPlan} />
-								<View style={{ marginTop: 14, gap: 8 }}>
-									{latestPlan.steps.map((s, idx) => (
-										<View
-											key={s.id}
-											style={{
-												flexDirection: "row",
-												alignItems: "center",
-												gap: 10,
-												borderWidth: 1,
-												borderColor: theme.hairline,
-												backgroundColor: theme.surface,
-												borderRadius: 10,
-												paddingHorizontal: 12,
-												paddingVertical: 10,
-											}}
-										>
-											<Text style={{ fontSize: 11, fontWeight: "700", color: s.status === "done" ? theme.success : s.status === "current" ? theme.accent : theme.textMuted }}>
-												{`${idx + 1}. ${(s.status ?? "pending").toUpperCase()}`}
-											</Text>
-											<Text style={{ flex: 1, color: theme.text, fontSize: 14 }}>{s.label}</Text>
-										</View>
-									))}
-								</View>
-							</>
+							<PlanGraphBlock
+								plan={latestPlan}
+								onFocusStep={(step, idx) => {
+									setPlanMapOpen(false);
+									if (!sending) void sendTurn(`Focus on step ${idx}: ${step.label}`);
+								}}
+							/>
 						) : (
 							<Text style={{ color: theme.textMuted, fontSize: 14, textAlign: "center", marginTop: 48, lineHeight: 21 }}>
 								No study plan map in this session yet. Ask the tutor to build a roadmap or study plan for your topic!

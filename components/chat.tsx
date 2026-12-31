@@ -2500,22 +2500,9 @@ export function Chat({
 					}
 					composer={readOnlyNotice ?? (
 						<div className="flex flex-col">
-							{!busy && !pending && !compacting && messages.length > 0 && !textRef.current.trimStart().startsWith("/") && (
-								<div className="flex flex-wrap items-center gap-1.5 px-2.5 pt-2 pb-0.5" data-testid="followup-suggestions">
-									{LESSON_FOLLOWUP_SUGGESTIONS.map((s) => (
-										<button
-											key={s.command}
-											type="button"
-											onClick={() => {
-												if (!canStartModelWork()) return;
-												void prepareText(s.command);
-											}}
-											className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-background/80 px-2.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground"
-										>
-											<span className="font-medium text-foreground">{s.label}</span>
-											<span className="font-ui text-[10px] opacity-70">{s.command}</span>
-										</button>
-									))}
+							{!busy && !pending && !compacting && !textRef.current.trimStart().startsWith("/") && (
+								<div className="px-3 pt-1.5 pb-0.5 text-[11px] text-muted-foreground/70 select-none" data-testid="slash-command-hint">
+									Type <span className="font-ui text-muted-foreground">/</span> for lesson commands
 								</div>
 							)}
 						<ChatSessionComposer

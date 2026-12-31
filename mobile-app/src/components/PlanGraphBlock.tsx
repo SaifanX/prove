@@ -2,7 +2,8 @@ import React, { useMemo, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Svg, { G, Path, Polygon, Rect, Text as SvgText, TSpan } from "react-native-svg";
-import { Check, CircleDot, ListOrdered, Maximize2, Waypoints, X } from "lucide-react-native";
+import { ArrowRight, Check, CircleDot, ListOrdered, Maximize2, Waypoints, X } from "lucide-react-native";
+import { haptic } from "../lib/haptics";
 import { useTheme } from "../theme/themes";
 import { FONT } from "../theme/typography";
 import type { PlanBlockData, PlanStepNode } from "../types";
@@ -121,13 +122,21 @@ function layoutPlanDag(steps: readonly PlanStepNode[]) {
 	return { items, edges, width: totalW, height: totalH };
 }
 
-export const PlanGraphBlock = React.memo(function PlanGraphBlock({ plan }: { plan: PlanBlockData }) {
+export const PlanGraphBlock = React.memo(function PlanGraphBlock({
+	plan,
+	onFocusStep,
+}: {
+	plan: PlanBlockData;
+	onFocusStep?: (step: PlanStepNode, index: number) => void;
+}) {
 	const { theme } = useTheme();
 	const [expanded, setExpanded] = useState(false);
 	const [mode, setMode] = useState<"steps" | "map">("map");
 
 	const steps = plan.steps ?? [];
 	const doneCount = useMemo(() => steps.filter((s) => s.status === "done").length, [steps]);
+	const pct = steps.length > 0 ? Math.round((doneCount / steps.length) * 100) : 0;
+	const indexMap = useMemo(() => new Map(steps.map((s, i) => [s.id, i + 1])), [steps]);
 	const layout = useMemo(() => layoutPlanDag(steps), [steps]);
 	if (layout.items.length === 0) return null;
 
@@ -201,13 +210,18 @@ export const PlanGraphBlock = React.memo(function PlanGraphBlock({ plan }: { pla
 		<>
 			<View style={[styles.wrap, { borderColor: theme.hairline, backgroundColor: theme.surface }]}>
 				<View style={styles.header}>
-					<View style={{ flex: 1, gap: 2 }}>
-						<Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
-							{plan.title || "Learning Plan"}
-						</Text>
-						<Text style={[styles.subMeta, { color: theme.textMuted }]}>
-							{`${doneCount}/${steps.length} done`}
-						</Text>
+					<View style={{ flex: 1, gap: 4 }}>
+						<View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+							<Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
+								{plan.title || "Learning Plan"}
+							</Text>
+							<Text style={[styles.subMeta, { color: theme.textMuted }]}>
+								{`${doneCount}/${steps.length} · ${pct}%`}
+							</Text>
+						</View>
+						<View style={[styles.progressTrack, { backgroundColor: theme.background }]}>
+							<View style={[styles.progressFill, { width: `${pct}%`, backgroundColor: pct === 100 ? theme.success : theme.accent }]} />
+						</View>
 					</View>
 					<View style={styles.headerActions}>
 						<Pressable
@@ -249,20 +263,26 @@ export const PlanGraphBlock = React.memo(function PlanGraphBlock({ plan }: { pla
 							const isCurrent = st === "current";
 							const isDone = st === "done";
 							return (
-								<View
+								<Pressable
 									key={s.id}
-									style={[
+									disabled={!onFocusStep}
+									onPress={() => {
+										haptic.select();
+										onFocusStep?.(s, idx + 1);
+									}}
+									style={({ pressed }) => [
 										styles.compactStep,
 										{
-											borderColor: isCurrent ? theme.text : theme.hairline,
+											borderColor: isCurrent ? theme.accent : theme.hairline,
 											backgroundColor: isCurrent ? theme.surfaceAlt : theme.background,
+											opacity: pressed ? 0.78 : 1,
 										},
 									]}
 								>
 									{isDone ? (
 										<Check color={theme.success} size={13} />
 									) : isCurrent ? (
-										<CircleDot color={theme.text} size={13} />
+										<CircleDot color={theme.accent} size={13} />
 									) : (
 										<Text style={{ fontFamily: FONT.mono, fontSize: 10, color: theme.textMuted, minWidth: 14 }}>
 											{idx + 1}
@@ -278,7 +298,8 @@ export const PlanGraphBlock = React.memo(function PlanGraphBlock({ plan }: { pla
 									>
 										{s.label}
 									</Text>
-								</View>
+									{onFocusStep && <ArrowRight color={theme.textMuted} size={12} />}
+								</Pressable>
 							);
 						})}
 					</View>
@@ -300,21 +321,56 @@ export const PlanGraphBlock = React.memo(function PlanGraphBlock({ plan }: { pla
 							{renderSvg(1.05)}
 						</ScrollView>
 						<View style={{ marginTop: 18, gap: 8 }}>
-							{steps.map((s, idx) => (
-								<View key={s.id} style={[styles.stepRow, { borderColor: theme.hairline, backgroundColor: theme.surface }]}>
-									<Text
-										style={{
-											fontFamily: FONT.mono,
-											fontSize: 10,
-											fontWeight: "700",
-											color: s.status === "done" ? theme.success : s.status === "current" ? theme.accent : theme.textMuted,
+							{steps.map((s, idx) => {
+								const reqs = (s.parents ?? [])
+									.map((pid) => indexMap.get(pid))
+									.filter((n): n is number => typeof n === "number");
+								const isCurrent = s.status === "current";
+								const isDone = s.status === "done";
+								return (
+									<Pressable
+										key={s.id}
+										disabled={!onFocusStep}
+										onPress={() => {
+											haptic.select();
+											setExpanded(false);
+											onFocusStep?.(s, idx + 1);
 										}}
+										style={({ pressed }) => [
+											styles.stepRow,
+											{
+												borderColor: isCurrent ? theme.accent : theme.hairline,
+												backgroundColor: isCurrent ? theme.surfaceAlt : theme.surface,
+												opacity: pressed ? 0.78 : 1,
+											},
+										]}
 									>
-										{`${idx + 1}. ${(s.status ?? "pending").toUpperCase()}`}
-									</Text>
-									<Text style={{ flex: 1, color: theme.text, fontSize: 14 }}>{s.label}</Text>
-								</View>
-							))}
+										<View style={{ flex: 1, gap: 3 }}>
+											<View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+												<Text
+													style={{
+														fontFamily: FONT.mono,
+														fontSize: 10,
+														fontWeight: "700",
+														color: isDone ? theme.success : isCurrent ? theme.accent : theme.textMuted,
+													}}
+												>
+													{`${idx + 1}. ${(s.status ?? "pending").toUpperCase()}`}
+												</Text>
+												{reqs.length > 0 && (
+													<Text style={{ fontFamily: FONT.mono, fontSize: 10, color: theme.textMuted }}>
+														{`After step ${reqs.join(", ")}`}
+													</Text>
+												)}
+											</View>
+											<Text style={{ color: theme.text, fontSize: 14, fontWeight: isCurrent ? "600" : "400" }}>
+												{s.label}
+											</Text>
+										</View>
+										{onFocusStep && <ArrowRight color={isCurrent ? theme.accent : theme.textMuted} size={15} />}
+									</Pressable>
+								);
+							})}
 						</View>
 					</ScrollView>
 				</SafeAreaView>
@@ -329,8 +385,10 @@ const styles = StyleSheet.create({
 	headerActions: { flexDirection: "row", alignItems: "center", gap: 6 },
 	modePill: { flexDirection: "row", alignItems: "center", gap: 4, borderWidth: 1, borderRadius: 7, paddingHorizontal: 7, paddingVertical: 4 },
 	expandBtn: { borderWidth: 1, borderRadius: 7, padding: 5 },
-	title: { fontSize: 13, fontWeight: "600" },
+	title: { fontSize: 13, fontWeight: "600", flex: 1 },
 	subMeta: { fontFamily: FONT.mono, fontSize: 10, letterSpacing: 0.5 },
+	progressTrack: { height: 4, borderRadius: 99, overflow: "hidden" },
+	progressFill: { height: "100%", borderRadius: 99 },
 	compactStep: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7 },
 	modalBar: { height: 52, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, borderBottomWidth: 1 },
 	modalTitle: { fontFamily: FONT.display, fontSize: 18, fontWeight: "600", flex: 1 },

@@ -7,6 +7,16 @@ import { useAuthActions } from "@convex-dev/auth/react";
 
 const PUBLIC_PATHS = ["/signin", "/signup"];
 
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 2800): Promise<Response> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		return await fetch(url, { ...init, signal: controller.signal });
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 export function AuthGate({ children }: { children: ReactNode }) {
 	const pathname = usePathname();
 	const router = useRouter();
@@ -43,22 +53,52 @@ export function AuthGate({ children }: { children: ReactNode }) {
 		}
 	}, []);
 
-	// Recover session from the httpOnly refresh cookie whenever client auth
-	// drops or boots without a local token (e.g., server closed/restarted,
-	// port changed between :3456 / :3000 / random Electron port, or JWT expired).
+	// Immediately verify paired companion cookie on mount in parallel so mobile
+	// WebViews / LAN browsers admit cleanly without waiting on external Convex WS.
 	useEffect(() => {
-		if (isLoading || isAuthenticated) return;
+		if (isPublic || isAuthenticated) {
+			setCompanionChecked(true);
+			return;
+		}
+		let cancelled = false;
+		fetchWithTimeout("/api/companion/session", { cache: "no-store" }, 3000)
+			.then(async (res) => {
+				if (cancelled) return;
+				if (res.ok) {
+					setCompanionAuthed(true);
+					try { window.sessionStorage.setItem("lh:remote-client", "1"); } catch { /* ignore */ }
+				} else {
+					setCompanionAuthed(false);
+				}
+			})
+			.catch(() => {
+				if (!cancelled) setCompanionAuthed(false);
+			})
+			.finally(() => {
+				if (!cancelled) setCompanionChecked(true);
+			});
+		return () => { cancelled = true; };
+	}, [isAuthenticated, isPublic]);
+
+	// Recover session from the httpOnly refresh cookie whenever client auth
+	// drops or boots without a local token (e.g., server restarted or port changed).
+	useEffect(() => {
+		if (isLoading || isAuthenticated || companionAuthed) return;
 		let cancelled = false;
 		let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
 		const tryRefresh = async () => {
 			try {
-				const res = await fetch("/auth/refresh", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: "{}",
-					cache: "no-store",
-				});
+				const res = await fetchWithTimeout(
+					"/auth/refresh",
+					{
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: "{}",
+						cache: "no-store",
+					},
+					2800,
+				);
 				if (cancelled) return;
 				if (res.status === 401 || res.status === 403) {
 					setRefreshState("none");
@@ -99,44 +139,19 @@ export function AuthGate({ children }: { children: ReactNode }) {
 			window.removeEventListener("online", onRecover);
 			window.removeEventListener("focus", onRecover);
 		};
-	}, [isLoading, isAuthenticated, setSession]);
-
-	useEffect(() => {
-		if (isPublic || isAuthenticated) {
-			setCompanionChecked(true);
-			return;
-		}
-		if (isLoading || refreshState === "pending" || refreshState === "restoring" || refreshState === "offline") return;
-		let cancelled = false;
-		fetch("/api/companion/session", { cache: "no-store" })
-			.then(async (res) => {
-				if (cancelled) return;
-				if (res.ok) {
-					setCompanionAuthed(true);
-					try { window.sessionStorage.setItem("lh:remote-client", "1"); } catch { /* ignore */ }
-				} else {
-					setCompanionAuthed(false);
-				}
-			})
-			.catch(() => {
-				if (!cancelled) setCompanionAuthed(false);
-			})
-			.finally(() => {
-				if (!cancelled) setCompanionChecked(true);
-			});
-		return () => { cancelled = true; };
-	}, [isLoading, isAuthenticated, isPublic, refreshState]);
+	}, [isLoading, isAuthenticated, companionAuthed, setSession]);
 
 	const admitted = isAuthenticated || companionAuthed;
 
 	useEffect(() => {
-		if (isLoading || isPublic) {
+		if (isPublic) {
 			if (!isLoading && isAuthenticated && PUBLIC_PATHS.includes(pathname)) {
 				router.replace("/");
 			}
 			return;
 		}
-		if (refreshState === "pending" || refreshState === "restoring" || refreshState === "offline") return;
+		if (admitted) return;
+		if (isLoading || refreshState === "pending" || refreshState === "restoring" || refreshState === "offline") return;
 		if (companionChecked && !admitted) {
 			router.replace("/signin");
 		}
@@ -166,7 +181,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
 		);
 	}
 
-	if (isLoading || !admitted || !companionChecked) {
+	if (!admitted) {
 		return (
 			<div className="flex min-h-dvh w-full items-center justify-center bg-background">
 				<p className="font-mono text-xs text-muted-foreground">Loading…</p>

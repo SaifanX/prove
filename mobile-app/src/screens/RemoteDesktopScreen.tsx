@@ -27,12 +27,13 @@ export function RemoteDesktopScreen({
 	const webRef = useRef<{ goBack: () => void; reload: () => void } | null>(null);
 	const [canGoBack, setCanGoBack] = useState(false);
 	const [loading, setLoading] = useState(true);
+	const [loadError, setLoadError] = useState<string | null>(null);
 	const [syncing, setSyncing] = useState(false);
 	const [disconnecting, setDisconnecting] = useState(false);
 
 	const base = config.serverUrl.trim().replace(/\/+$/, "");
 	const token = config.deviceToken ?? "";
-	const entryUrl = `${base}/companion/connect?companion=1#token=${encodeURIComponent(token)}`;
+	const entryUrl = `${base}/companion/connect?companion=1&token=${encodeURIComponent(token)}#token=${encodeURIComponent(token)}`;
 	const hostLabel = (() => {
 		try {
 			return new URL(base).host;
@@ -52,6 +53,15 @@ export function RemoteDesktopScreen({
 		});
 		return () => sub.remove();
 	}, [canGoBack, onCloseToNative]);
+
+	// Prevent loading spinner from spinning forever if LAN drops or WebView stalls
+	useEffect(() => {
+		if (!loading) return;
+		const timer = setTimeout(() => {
+			setLoading(false);
+		}, 9000);
+		return () => clearTimeout(timer);
+	}, [loading]);
 
 	const handleSyncNow = async () => {
 		if (syncing) return;
@@ -95,7 +105,7 @@ export function RemoteDesktopScreen({
 					<ArrowLeft color={theme.text} size={18} />
 				</Pressable>
 				<View style={styles.statusWrap}>
-					<View style={[styles.dot, { backgroundColor: theme.success }]} />
+					<View style={[styles.dot, { backgroundColor: loadError ? theme.error : theme.success }]} />
 					<View style={{ flex: 1 }}>
 						<Text style={[styles.hostTitle, { color: theme.text }]} numberOfLines={1}>
 							Remote · {hostLabel}
@@ -110,7 +120,11 @@ export function RemoteDesktopScreen({
 					<Text style={{ color: theme.text, fontSize: 11, fontWeight: "600" }}>Sync</Text>
 				</Pressable>
 				<Pressable
-					onPress={() => webRef.current?.reload()}
+					onPress={() => {
+						setLoadError(null);
+						setLoading(true);
+						webRef.current?.reload();
+					}}
 					style={styles.iconBtn}
 					hitSlop={6}
 					accessibilityLabel="Reload remote desktop"
@@ -143,19 +157,59 @@ export function RemoteDesktopScreen({
 					domStorageEnabled
 					javaScriptEnabled
 					allowFileAccess
+					mixedContentMode="always"
+					originWhitelist={["*"]}
 					injectedJavaScriptBeforeContentLoaded={`
 						try { window.sessionStorage.setItem("lh:remote-client", "1"); } catch {}
 						true;
 					`}
 					onNavigationStateChange={(nav: WebViewNavigation) => setCanGoBack(nav.canGoBack)}
-					onLoadStart={() => setLoading(true)}
+					onLoadStart={() => {
+						setLoadError(null);
+						setLoading(true);
+					}}
 					onLoadEnd={() => setLoading(false)}
-					onError={() => setLoading(false)}
+					onError={(e: { nativeEvent?: { description?: string } }) => {
+						setLoading(false);
+						setLoadError(e?.nativeEvent?.description || `Could not reach ${hostLabel}. Ensure PC & phone share Wi-Fi (or use a Tunnel URL).`);
+					}}
+					onHttpError={(e: { nativeEvent?: { statusCode?: number } }) => {
+						if ((e?.nativeEvent?.statusCode ?? 200) >= 500) {
+							setLoading(false);
+							setLoadError(`Desktop host returned HTTP ${e.nativeEvent?.statusCode}.`);
+						}
+					}}
 					style={{ flex: 1, backgroundColor: theme.background }}
 				/>
-				{loading && (
+				{loading && !loadError && (
 					<View style={styles.loaderOverlay} pointerEvents="none">
 						<ActivityIndicator color={theme.accent} size="large" />
+					</View>
+				)}
+				{loadError && (
+					<View style={[styles.errorOverlay, { backgroundColor: theme.background }]}>
+						<Text style={{ color: theme.error, fontSize: 15, fontWeight: "600" }}>Remote view unavailable</Text>
+						<Text style={{ color: theme.textMuted, fontSize: 13, textAlign: "center", lineHeight: 19, maxWidth: 300 }}>
+							{loadError}
+						</Text>
+						<View style={{ flexDirection: "row", gap: 10, marginTop: 6 }}>
+							<Pressable
+								onPress={() => {
+									setLoadError(null);
+									setLoading(true);
+									webRef.current?.reload();
+								}}
+								style={[styles.retryBtn, { backgroundColor: theme.primaryBg }]}
+							>
+								<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>Retry</Text>
+							</Pressable>
+							<Pressable
+								onPress={onCloseToNative}
+								style={[styles.retryBtn, { borderWidth: 1, borderColor: theme.border, backgroundColor: theme.surface }]}
+							>
+								<Text style={{ color: theme.text, fontWeight: "600", fontSize: 13 }}>Use Offline Mode</Text>
+							</Pressable>
+						</View>
 					</View>
 				)}
 			</View>
@@ -174,4 +228,6 @@ const styles = StyleSheet.create({
 	pillBtn: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 7 },
 	disconnectBtn: { flexDirection: "row", alignItems: "center", gap: 4, borderWidth: 1, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 5 },
 	loaderOverlay: { ...StyleSheet.absoluteFill, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.22)" },
+	errorOverlay: { ...StyleSheet.absoluteFill, alignItems: "center", justifyContent: "center", padding: 24, gap: 10 },
+	retryBtn: { borderRadius: 9, paddingHorizontal: 16, paddingVertical: 10 },
 });
