@@ -44,6 +44,7 @@ import type { PluginSessionKindPrompt, PluginToolContext } from "../core/plugins
 import type { ChatKind } from "../core/contracts/chat.ts";
 import { applySessionKindToolDelta, type PreparedPluginSessionKind, type SessionKindPhase } from "../core/plugin-session-kinds.ts";
 import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL, PRACTICE_CONCLUDE_TOOL } from "../core/native-messages.ts";
+import { formatTeachingSkillsPromptBlock } from "../core/lesson-commands.ts";
 import type { ChatGPTRequestCycle } from "./chatgpt-request-cycle.ts";
 import { usageWasAdmitted } from "./subscription-request-cycle.ts";
 import { PluginQuestionLedger, type NativePluginQuestionContribution } from "./plugin-question-tools.ts";
@@ -410,7 +411,11 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		: opts.promptSwitches || memory
 			? composeInstructions(kind, opts.promptSwitches, evidenceTools.length === SESSION_EVIDENCE_DEFAULTS.length)
 			: composedInstructions[kind]!;
-	const builtinPrompt = narrationGuard ? `${composedPrompt}\n\n---\n\n${SEND_TO_USER_DELIVERY_RULE}` : composedPrompt;
+	const skillAppendix = opts.tools === undefined && (kind === "teacher" || kind === "practice")
+		? formatTeachingSkillsPromptBlock()
+		: null;
+	const promptWithSkills = skillAppendix ? `${composedPrompt}\n\n---\n\n${skillAppendix}` : composedPrompt;
+	const builtinPrompt = narrationGuard ? `${promptWithSkills}\n\n---\n\n${SEND_TO_USER_DELIVERY_RULE}` : promptWithSkills;
 	const contributions = opts.tools === undefined && opts.chatId && opts.pluginContributions
 		? opts.pluginContributions({ chatId: opts.chatId, agent: kind, sessionKindId }, [...CONVERSATION_TOOL_NAMES, ...(kind === "free" ? ["show_image"] : []), ...builtinTools.map(tool => tool.name)], opts.sessionKind?.selected,
 			pendingPose && pendingPose !== true ? pendingPose.snapshot : undefined)

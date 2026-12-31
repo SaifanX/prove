@@ -9,12 +9,14 @@ import {
 	listGraphNodes,
 } from "../db/store";
 import type { ProviderConfig } from "../types";
+import { resolveMobileSlashDirective } from "./skills";
 
 export interface ToolTrace {
 	usedGraph: number;
 	usedSessions: number;
 	usedWeb: number;
 	usedInternal: boolean;
+	activeSkill?: string;
 }
 
 const STOPWORDS = new Set([
@@ -245,7 +247,17 @@ export async function buildToolContext(
 ): Promise<{ context: string; trace: ToolTrace }> {
 	const agent = config.agent;
 	const parts: string[] = [buildRuntimeClockContext()];
-	const trace: ToolTrace = { usedGraph: 0, usedSessions: 0, usedWeb: 0, usedInternal: true };
+	const slashMatch = resolveMobileSlashDirective(userText);
+	if (slashMatch) {
+		parts.push(slashMatch.contextBlock);
+	}
+	const trace: ToolTrace = {
+		usedGraph: 0,
+		usedSessions: 0,
+		usedWeb: 0,
+		usedInternal: true,
+		...(slashMatch ? { activeSkill: slashMatch.skill?.name ?? slashMatch.command.title } : {}),
+	};
 
 	const tasks: Promise<void>[] = [
 		buildStudyProfileContext().then((r) => {

@@ -11,6 +11,7 @@ export interface CompanionDeviceRecord {
 	tokenHash: string;
 	createdAt: string;
 	lastSeenAt: string;
+	connected?: boolean;
 }
 
 export interface CompanionDevicePublic {
@@ -18,6 +19,7 @@ export interface CompanionDevicePublic {
 	name: string;
 	createdAt: string;
 	lastSeenAt: string;
+	active?: boolean;
 }
 
 interface CompanionDevicesFile {
@@ -153,17 +155,18 @@ export function redeemPairingCode(rawCode: string, rawDeviceName?: string): { to
 		tokenHash: sha256Hex(token),
 		createdAt: iso,
 		lastSeenAt: iso,
+		connected: true,
 	};
 	data.devices.push(record);
 	writeDevicesFile(data);
 
 	return {
 		token,
-		device: { id: record.id, name: record.name, createdAt: record.createdAt, lastSeenAt: record.lastSeenAt },
+		device: { id: record.id, name: record.name, createdAt: record.createdAt, lastSeenAt: record.lastSeenAt, active: true },
 	};
 }
 
-export function verifyCompanionToken(token: string): CompanionDevicePublic | null {
+export function verifyCompanionToken(token: string, opts?: { forceTouch?: boolean }): CompanionDevicePublic | null {
 	if (!token || !token.startsWith("lh_cmp_")) return null;
 	const data = readDevicesFile();
 	if (data.devices.length === 0) return null;
@@ -176,17 +179,39 @@ export function verifyCompanionToken(token: string): CompanionDevicePublic | nul
 
 	const now = Date.now();
 	const prevTouch = lastSeenTouch.get(matched.id) ?? 0;
-	if (now - prevTouch > 60_000) {
+	if (opts?.forceTouch || matched.connected === false || now - prevTouch > 60_000) {
 		lastSeenTouch.set(matched.id, now);
 		matched.lastSeenAt = new Date(now).toISOString();
+		matched.connected = true;
 		try { writeDevicesFile(data); } catch { /* best effort */ }
 	}
-	return { id: matched.id, name: matched.name, createdAt: matched.createdAt, lastSeenAt: matched.lastSeenAt };
+	return { id: matched.id, name: matched.name, createdAt: matched.createdAt, lastSeenAt: matched.lastSeenAt, active: true };
+}
+
+export function markCompanionDisconnected(token: string): boolean {
+	if (!token || !token.startsWith("lh_cmp_")) return false;
+	const data = readDevicesFile();
+	const candidate = Buffer.from(sha256Hex(token), "utf8");
+	const matched = data.devices.find((d) => {
+		const stored = Buffer.from(d.tokenHash, "utf8");
+		return stored.length === candidate.length && timingSafeEqual(stored, candidate);
+	});
+	if (!matched) return false;
+	matched.connected = false;
+	try { writeDevicesFile(data); } catch { /* best effort */ }
+	return true;
 }
 
 export function listCompanionDevices(): CompanionDevicePublic[] {
+	const now = Date.now();
 	return readDevicesFile().devices
-		.map(({ id, name, createdAt, lastSeenAt }) => ({ id, name, createdAt, lastSeenAt }))
+		.map(({ id, name, createdAt, lastSeenAt, connected }) => ({
+			id,
+			name,
+			createdAt,
+			lastSeenAt,
+			active: connected !== false && now - Date.parse(lastSeenAt) < 120_000,
+		}))
 		.sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt));
 }
 

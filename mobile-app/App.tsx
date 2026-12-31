@@ -25,6 +25,7 @@ import {
 	PanelLeftClose,
 	PanelLeftOpen,
 	Plus,
+	Radio,
 	Search,
 	Settings,
 	Waypoints,
@@ -41,6 +42,10 @@ import { FlashcardsScreen } from "./src/screens/FlashcardsScreen";
 import { StudyScreen } from "./src/screens/StudyScreen";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { AuthScreen } from "./src/screens/AuthScreen";
+import { RemoteDesktopScreen } from "./src/screens/RemoteDesktopScreen";
+import { RemotePairModal } from "./src/components/RemotePairModal";
+import { DEFAULT_SYNC_CONFIG, loadSyncConfig } from "./src/lib/secure-config";
+import { pingRemoteDesktop } from "./src/lib/sync";
 import {
 	convexSignOut,
 	convexSyncBundle,
@@ -62,10 +67,10 @@ import {
 	renameChat,
 	setChatDraft,
 } from "./src/db/store";
-import type { SyncChat, SyncGraphNode } from "./src/types";
+import type { DesktopSyncConfig, SyncChat, SyncGraphNode } from "./src/types";
 
 type Tab = "learn" | "graph" | "cards" | "study";
-type Route = Tab | "chat" | "settings";
+type Route = Tab | "chat" | "settings" | "remote";
 
 function dateKey(d: Date): string {
 	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -84,6 +89,9 @@ function MobileAppShell() {
 	const [routeStack, setRouteStack] = useState<Route[]>([]);
 	const [drawerOpen, setDrawerOpen] = useState(false);
 	const [graphSheetOpen, setGraphSheetOpen] = useState(false);
+	const [remoteCfg, setRemoteCfg] = useState<DesktopSyncConfig>(DEFAULT_SYNC_CONFIG);
+	const [remoteOnline, setRemoteOnline] = useState(false);
+	const [pairModalOpen, setPairModalOpen] = useState(false);
 	const settingsBackRef = useRef<(() => boolean) | null>(null);
 
 	const DRAWER_WIDTH = 284;
@@ -231,6 +239,23 @@ function MobileAppShell() {
 	useEffect(() => {
 		void refreshAll();
 	}, [refreshAll]);
+
+	const refreshRemoteStatus = useCallback(async () => {
+		const cfg = await loadSyncConfig();
+		setRemoteCfg(cfg);
+		if (!cfg.deviceToken || !cfg.serverUrl) {
+			setRemoteOnline(false);
+			return false;
+		}
+		const ping = await pingRemoteDesktop(cfg);
+		const ok = ping.reachable && ping.authorized;
+		setRemoteOnline(ok);
+		return ok;
+	}, []);
+
+	useEffect(() => {
+		void refreshRemoteStatus();
+	}, [refreshRemoteStatus]);
 
 	// Load saved Convex session + offline-guest choice on startup
 	useEffect(() => {
@@ -508,7 +533,7 @@ function MobileAppShell() {
 		}),
 	).current;
 
-	const showBottomTabs = route !== "chat" && route !== "settings";
+	const showBottomTabs = route !== "chat" && route !== "settings" && route !== "remote";
 
 	if (!authReady) {
 		return (
@@ -525,6 +550,28 @@ function MobileAppShell() {
 				onAuthenticated={(s) => void handleAuthenticated(s)}
 				onContinueOffline={() => void handleContinueOffline()}
 			/>
+		);
+	}
+
+	if (route === "remote" && remoteCfg.deviceToken) {
+		return (
+			<>
+				<StatusBar style={theme.mode === "dark" ? "light" : "dark"} />
+				<RemoteDesktopScreen
+					config={remoteCfg}
+					onCloseToNative={() => {
+						setRoute("learn");
+						setRouteStack([]);
+					}}
+					onDisconnected={() => {
+						setRemoteOnline(false);
+						setRoute("learn");
+						setRouteStack([]);
+						void refreshAll();
+					}}
+					onSynced={() => void refreshAll()}
+				/>
+			</>
 		);
 	}
 
@@ -547,6 +594,36 @@ function MobileAppShell() {
 					<Text style={[styles.topTitle, { color: theme.text }]} numberOfLines={1}>
 						{headerTitle}
 					</Text>
+					{route !== "settings" && (
+						<Pressable
+							onPress={() => {
+								haptic.tap();
+								if (remoteCfg.deviceToken && remoteOnline) {
+									setRoute("remote");
+								} else if (remoteCfg.deviceToken) {
+									void refreshRemoteStatus().then((ok) => {
+										if (ok) setRoute("remote");
+										else setPairModalOpen(true);
+									});
+								} else {
+									setPairModalOpen(true);
+								}
+							}}
+							style={[
+								styles.chip,
+								{
+									borderColor: remoteOnline ? theme.success : theme.border,
+									backgroundColor: remoteOnline ? `${theme.success}18` : theme.surface,
+								},
+							]}
+							hitSlop={6}
+						>
+							<Radio color={remoteOnline ? theme.success : theme.textMuted} size={13} />
+							<Text style={[styles.chipText, { color: remoteOnline ? theme.success : theme.textMuted }]}>
+								{remoteOnline ? "PC REMOTE" : remoteCfg.deviceToken ? "CONNECT PC" : "PAIR PC"}
+							</Text>
+						</Pressable>
+					)}
 					{route === "settings" ? null : (
 						<Pressable onPress={() => pushRoute("settings")} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Settings">
 							<Settings color={theme.textMuted} size={19} />
@@ -587,6 +664,9 @@ function MobileAppShell() {
 						onSignOut={() => void handleSignOut()}
 						onRequestAuth={() => setAuthModalVisible(true)}
 						onExitSettings={exitSettingsRoute}
+						onOpenRemote={() => setRoute("remote")}
+						onOpenPairModal={() => setPairModalOpen(true)}
+						onRemoteChanged={() => void refreshRemoteStatus()}
 					/>
 				) : (
 					/* Editorial, single-action Learn screen (no 3-card dashboard shell) */
@@ -861,6 +941,18 @@ function MobileAppShell() {
 					</Pressable>
 				</Pressable>
 			</Modal>
+
+			<RemotePairModal
+				visible={pairModalOpen}
+				onClose={() => setPairModalOpen(false)}
+				onPaired={() => {
+					setPairModalOpen(false);
+					void refreshRemoteStatus().then((ok) => {
+						void refreshAll();
+						if (ok) setRoute("remote");
+					});
+				}}
+			/>
 
 			{/* 1:1 Swipe-In / Swipe-Out Session History Drawer */}
 			{drawerOpen && (

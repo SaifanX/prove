@@ -17,9 +17,12 @@ import {
 	LogIn,
 	LogOut,
 	Palette,
+	QrCode,
+	Radio,
 	RefreshCw,
 	ShieldCheck,
 	Sparkles,
+	Unplug,
 	User,
 	Waypoints,
 	XCircle,
@@ -28,9 +31,13 @@ import { getCalibrationStats, getTotalUsageStats, type CalibrationStats, type Us
 import {
 	DEFAULT_AGENT_CONFIG,
 	DEFAULT_PROVIDER_CONFIG,
+	DEFAULT_SYNC_CONFIG,
 	loadProviderConfig,
+	loadSyncConfig,
 	saveProviderConfig,
+	saveSyncConfig,
 } from "../lib/secure-config";
+import { pingRemoteDesktop, syncWithDesktop, unpairDesktop } from "../lib/sync";
 import {
 	convexSyncBundle,
 	loadLastCloudSync,
@@ -40,11 +47,11 @@ import { listProviderModels, testProviderConnection } from "../ai/providers";
 import { useKeyboardHeight } from "../lib/useKeyboardHeight";
 import { BUILTIN_THEMES, useTheme } from "../theme/themes";
 import { useDialog } from "../components/DialogProvider";
-import type { AgentConfig, ProviderConfig, ProviderId, ThinkingLevel, TutorStyle } from "../types";
+import type { AgentConfig, DesktopSyncConfig, ProviderConfig, ProviderId, ThinkingLevel, TutorStyle } from "../types";
 
 const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high"];
 
-type SectionId = "menu" | "profile" | "usage" | "providers" | "agent" | "appearance" | "graph" | "permissions";
+type SectionId = "menu" | "profile" | "remote" | "usage" | "providers" | "agent" | "appearance" | "graph" | "permissions";
 
 const PROVIDERS: { id: ProviderId; label: string }[] = [
 	{ id: "gemini", label: "Gemini" },
@@ -80,6 +87,9 @@ export function SettingsScreen({
 	onSignOut,
 	onRequestAuth,
 	onExitSettings,
+	onOpenRemote,
+	onOpenPairModal,
+	onRemoteChanged,
 }: {
 	session: ConvexSession | null;
 	backHandlerRef?: React.MutableRefObject<(() => boolean) | null>;
@@ -87,6 +97,9 @@ export function SettingsScreen({
 	onSignOut?: () => void;
 	onRequestAuth?: () => void;
 	onExitSettings?: () => void;
+	onOpenRemote?: () => void;
+	onOpenPairModal?: () => void;
+	onRemoteChanged?: () => void;
 }) {
 	const { theme, setThemeId } = useTheme();
 	const dialog = useDialog();
@@ -98,6 +111,10 @@ export function SettingsScreen({
 	const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
 	const [lastSync, setLastSync] = useState<string | null>(null);
 	const [syncing, setSyncing] = useState(false);
+	const [remoteCfg, setRemoteCfg] = useState<DesktopSyncConfig>(DEFAULT_SYNC_CONFIG);
+	const [remoteUrlDraft, setRemoteUrlDraft] = useState("");
+	const [remoteReachable, setRemoteReachable] = useState<boolean | null>(null);
+	const [remoteBusy, setRemoteBusy] = useState(false);
 	const [showKey, setShowKey] = useState(false);
 	const [testing, setTesting] = useState(false);
 	const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -130,6 +147,13 @@ export function SettingsScreen({
 			setCfg(loaded);
 			setSavedSnapshot(JSON.stringify(loaded));
 			setLastSync(await loadLastCloudSync());
+			const rCfg = await loadSyncConfig();
+			setRemoteCfg(rCfg);
+			setRemoteUrlDraft(rCfg.serverUrl);
+			if (rCfg.deviceToken) {
+				const ping = await pingRemoteDesktop(rCfg);
+				setRemoteReachable(ping.reachable && ping.authorized);
+			}
 			setUsage(await getTotalUsageStats());
 			setCalibration(await getCalibrationStats());
 			await refreshPerms();
@@ -317,6 +341,16 @@ export function SettingsScreen({
 				label: session ? session.username : "Manage account",
 				sub: session ? "Profile, storage & sync" : "Sign in or create an account",
 				Icon: User,
+			},
+			{
+				id: "remote" as const,
+				label: "Remote Computer",
+				sub: remoteCfg.deviceToken
+					? remoteReachable
+						? `Connected · ${remoteCfg.serverUrl}`
+						: `Paired · ${remoteCfg.serverUrl}`
+					: "Pair via QR for plugins, Claude/ACP & PDFs",
+				Icon: Radio,
 			},
 			{
 				id: "usage" as const,
@@ -1000,6 +1034,167 @@ export function SettingsScreen({
 							<Text style={[styles.meta, { color: theme.textMuted, textAlign: "center" }]}>
 								{lastSync ? `Last synced ${new Date(lastSync).toLocaleTimeString()}` : "Not synced yet"}
 							</Text>
+						</View>
+					)}
+				</>
+			)}
+
+			{section === "remote" && (
+				<>
+					{renderBackHeader("Remote Computer")}
+					<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+						<View style={styles.rowBetween}>
+							<Text style={[styles.groupLabel, { color: theme.textMuted }]}>DESKTOP HYBRID REMOTE CONTROL</Text>
+							<Text
+								style={{
+									fontSize: 11,
+									fontWeight: "700",
+									color: !remoteCfg.deviceToken
+										? theme.textMuted
+										: remoteReachable
+											? theme.success
+											: theme.warning,
+								}}
+							>
+								{!remoteCfg.deviceToken ? "NOT PAIRED" : remoteReachable ? "ONLINE" : "OFFLINE"}
+							</Text>
+						</View>
+						<Text style={{ color: theme.textMuted, fontSize: 12, lineHeight: 18 }}>
+							When connected to your computer, access all Desktop core &amp; community plugins, Antigravity (ACP), Claude Code CLI, ChatGPT/Copilot, and PDF tools. Disconnecting keeps all local capabilities &amp; synced lessons intact.
+						</Text>
+						{remoteCfg.deviceToken && remoteReachable && onOpenRemote && (
+							<Pressable
+								onPress={() => {
+									haptic.tap();
+									onOpenRemote();
+								}}
+								style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]}
+							>
+								<Radio color={theme.primaryFg} size={16} />
+								<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 14 }}>
+									Open Full Remote Workspace
+								</Text>
+							</Pressable>
+						)}
+						<Pressable
+							onPress={() => {
+								haptic.tap();
+								onOpenPairModal?.();
+							}}
+							style={[
+								remoteCfg.deviceToken && remoteReachable ? styles.secondaryBtn : styles.primaryBtn,
+								{
+									borderColor: theme.border,
+									backgroundColor:
+										remoteCfg.deviceToken && remoteReachable ? theme.background : theme.primaryBg,
+								},
+							]}
+						>
+							<QrCode
+								color={remoteCfg.deviceToken && remoteReachable ? theme.text : theme.primaryFg}
+								size={16}
+							/>
+							<Text
+								style={{
+									color: remoteCfg.deviceToken && remoteReachable ? theme.text : theme.primaryFg,
+									fontWeight: "600",
+									fontSize: 14,
+								}}
+							>
+								{remoteCfg.deviceToken ? "Scan New QR / Re-pair" : "Scan QR / Pair Computer"}
+							</Text>
+						</Pressable>
+					</View>
+
+					{remoteCfg.deviceToken && (
+						<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+							<Text style={[styles.groupLabel, { color: theme.textMuted }]}>SERVER / TUNNEL ADDRESS</Text>
+							<TextInput
+								value={remoteUrlDraft}
+								onChangeText={setRemoteUrlDraft}
+								placeholder="https://xxx.trycloudflare.com or http://192.168.0.100:3456"
+								placeholderTextColor={theme.textMuted}
+								autoCapitalize="none"
+								autoCorrect={false}
+								style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text }]}
+							/>
+							<View style={{ flexDirection: "row", gap: 8 }}>
+								<Pressable
+									disabled={remoteBusy}
+									onPress={() => {
+										void (async () => {
+											setRemoteBusy(true);
+											try {
+												const cleanUrl = remoteUrlDraft.trim().replace(/\/+$/, "");
+												const nextCfg = { ...remoteCfg, serverUrl: cleanUrl };
+												await saveSyncConfig(nextCfg);
+												setRemoteCfg(nextCfg);
+												const ping = await pingRemoteDesktop(nextCfg);
+												const ok = ping.reachable && ping.authorized;
+												setRemoteReachable(ok);
+												onRemoteChanged?.();
+												dialog.toast(
+													ok ? `Connected (${ping.latencyMs ?? 0}ms)` : ping.error || "Desktop unreachable",
+													ok ? "success" : "error",
+												);
+											} finally {
+												setRemoteBusy(false);
+											}
+										})();
+									}}
+									style={[styles.secondaryBtn, { flex: 1, borderColor: theme.border, backgroundColor: theme.background }]}
+								>
+									<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>
+										{remoteBusy ? "Checking…" : "Test & Save URL"}
+									</Text>
+								</Pressable>
+								<Pressable
+									disabled={remoteBusy}
+									onPress={() => {
+										void (async () => {
+											setRemoteBusy(true);
+											try {
+												const res = await syncWithDesktop(remoteUrlDraft.trim());
+												onSynced?.();
+												onRemoteChanged?.();
+												dialog.toast(`Synced ↓${res.pulledChats}/${res.pulledNodes}/${res.pulledCards}`, "success");
+											} catch (err) {
+												dialog.toast(err instanceof Error ? err.message : "Sync failed", "error");
+											} finally {
+												setRemoteBusy(false);
+											}
+										})();
+									}}
+									style={[styles.secondaryBtn, { flex: 1, borderColor: theme.border, backgroundColor: theme.background }]}
+								>
+									<RefreshCw color={theme.text} size={14} />
+									<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>Sync with PC</Text>
+								</Pressable>
+							</View>
+							<Pressable
+								disabled={remoteBusy}
+								onPress={() => {
+									void (async () => {
+										const ok = await dialog.confirm({
+											title: "Unpair computer?",
+											message: "Your local lessons, flashcards, and standalone features will stay on your phone.",
+											confirmLabel: "Unpair",
+											destructive: true,
+										});
+										if (!ok) return;
+										await unpairDesktop();
+										const updated = await loadSyncConfig();
+										setRemoteCfg(updated);
+										setRemoteReachable(false);
+										onRemoteChanged?.();
+										dialog.toast("Computer unpaired");
+									})();
+								}}
+								style={[styles.secondaryBtn, { borderColor: theme.error, backgroundColor: theme.background }]}
+							>
+								<Unplug color={theme.error} size={15} />
+								<Text style={{ color: theme.error, fontSize: 13, fontWeight: "600" }}>Unpair Computer</Text>
+							</Pressable>
 						</View>
 					)}
 				</>

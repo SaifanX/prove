@@ -1,6 +1,6 @@
 import { exportLocalBundle, mergeRemoteBundle } from "../db/store";
 import { loadSyncConfig, saveSyncConfig } from "./secure-config";
-import type { SyncBundle, SyncMergeResult } from "../types";
+import type { DesktopSyncConfig, SyncBundle, SyncMergeResult } from "../types";
 
 export interface TwoWaySyncSummary {
 	pushedChats: number;
@@ -12,23 +12,47 @@ export interface TwoWaySyncSummary {
 	syncedAt: string;
 }
 
-/** Parses both the URL QR format (`.../companion/connect?code=ABC234`) and legacy JSON. */
-export function parsePairingQr(raw: string): { serverUrl: string; code: string } | null {
+export interface ParsedPairingQr {
+	serverUrl: string;
+	urls: string[];
+	code: string;
+}
+
+/** Parses URL QR format (`.../companion/connect?code=ABC234&urls=...`) and legacy JSON. */
+export function parsePairingQr(raw: string): ParsedPairingQr | null {
 	const trimmed = raw.trim();
 	if (!trimmed) return null;
 	try {
 		const url = new URL(trimmed);
 		const code = url.searchParams.get("code")?.trim().toUpperCase();
 		if (code && (url.protocol === "http:" || url.protocol === "https:")) {
-			return { serverUrl: url.origin, code };
+			let urls: string[] = [url.origin];
+			const extraRaw = url.searchParams.get("urls");
+			if (extraRaw) {
+				try {
+					const arr = JSON.parse(extraRaw) as unknown;
+					if (Array.isArray(arr)) {
+						const cleaned = arr
+							.filter((u): u is string => typeof u === "string" && /^https?:\/\//i.test(u))
+							.map((u) => u.trim().replace(/\/+$/, ""));
+						urls = [...new Set([url.origin, ...cleaned])];
+					}
+				} catch { /* single origin only */ }
+			}
+			return { serverUrl: url.origin, urls, code };
 		}
 	} catch {
 		// Fall through to legacy JSON check.
 	}
 	try {
 		const parsed = JSON.parse(trimmed) as { urls?: unknown; code?: unknown };
-		if (Array.isArray(parsed.urls) && typeof parsed.urls[0] === "string" && typeof parsed.code === "string") {
-			return { serverUrl: parsed.urls[0].replace(/\/+$/, ""), code: parsed.code.trim().toUpperCase() };
+		if (Array.isArray(parsed.urls) && typeof parsed.code === "string") {
+			const cleaned = parsed.urls
+				.filter((u): u is string => typeof u === "string" && /^https?:\/\//i.test(u))
+				.map((u) => u.trim().replace(/\/+$/, ""));
+			if (cleaned[0]) {
+				return { serverUrl: cleaned[0], urls: cleaned, code: parsed.code.trim().toUpperCase() };
+			}
 		}
 	} catch {
 		// Not valid QR payload.
@@ -36,43 +60,162 @@ export function parsePairingQr(raw: string): { serverUrl: string; code: string }
 	return null;
 }
 
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 4500): Promise<Response> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		return await fetch(url, { ...init, signal: controller.signal });
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /**
- * Pairs with Desktop LearnHarness using the exact same QR code shown in
- * Desktop Settings → Mobile, stores the revocable device token securely,
- * and immediately runs a two-way sync.
+ * Pairs with Desktop Prove using candidate URLs (Tunnel -> Tailscale -> LAN) + 6-char code,
+ * stores the revocable device token securely, and immediately runs a two-way sync.
  */
+export async function pairRemoteDesktop(
+	urls: string[],
+	code: string,
+	deviceName = "Prove Android",
+): Promise<{ serverUrl: string; sync: TwoWaySyncSummary }> {
+	const cleanCode = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+	const candidates = [...new Set(urls.map((u) => u.trim().replace(/\/+$/, "")).filter(Boolean))];
+	if (!candidates.length) throw new Error("Enter a desktop server or tunnel URL.");
+	if (!cleanCode) throw new Error("Enter the 6-character pairing code.");
+
+	let lastErr = "Could not reach your computer.";
+	for (const base of candidates) {
+		try {
+			const pairRes = await fetchWithTimeout(`${base}/api/companion/pair`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ code: cleanCode, deviceName }),
+			});
+			const pairData = (await pairRes.json().catch(() => ({}))) as {
+				token?: string;
+				device?: { name?: string };
+				error?: string;
+			};
+			if (!pairRes.ok || !pairData.token) {
+				if (pairRes.status === 401 || pairRes.status === 403 || pairRes.status === 400) {
+					throw new Error(pairData.error ?? `Pairing rejected (${pairRes.status}).`);
+				}
+				lastErr = pairData.error ?? `HTTP ${pairRes.status} at ${base}`;
+				continue;
+			}
+
+			await saveSyncConfig({
+				serverUrl: base,
+				deviceToken: pairData.token,
+				deviceName: pairData.device?.name ?? deviceName,
+				lastSyncedAt: null,
+			});
+
+			const sync = await syncWithDesktop(base, pairData.token);
+			return { serverUrl: base, sync };
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "Network error";
+			if (/invalid|expired|disabled|rejected/i.test(msg)) throw err;
+			lastErr = `${base}: ${msg}`;
+		}
+	}
+	throw new Error(lastErr);
+}
+
+/** Pairs via QR string directly (reusing candidate URLs if embedded). */
 export async function pairAndSyncWithQr(rawQr: string): Promise<{ serverUrl: string; sync: TwoWaySyncSummary }> {
 	const parsed = parsePairingQr(rawQr);
 	if (!parsed) {
 		throw new Error("Invalid Prove pairing QR code.");
 	}
-	const pairRes = await fetch(`${parsed.serverUrl}/api/companion/pair`, {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ code: parsed.code, deviceName: "Prove Android" }),
-	});
-	const pairData = (await pairRes.json().catch(() => ({}))) as {
-		token?: string;
-		device?: { name?: string };
-		error?: string;
-	};
-	if (!pairRes.ok || !pairData.token) {
-		throw new Error(pairData.error ?? `Pairing failed (${pairRes.status}).`);
+	return pairRemoteDesktop(parsed.urls, parsed.code);
+}
+
+export async function pingRemoteDesktop(
+	override?: Partial<DesktopSyncConfig>,
+): Promise<{ reachable: boolean; authorized: boolean; serverUrl: string; latencyMs?: number; error?: string }> {
+	const cfg = await loadSyncConfig();
+	const base = (override?.serverUrl ?? cfg.serverUrl).trim().replace(/\/+$/, "");
+	const token = override?.deviceToken !== undefined ? override.deviceToken : cfg.deviceToken;
+	if (!base) return { reachable: false, authorized: false, serverUrl: "", error: "No server URL configured." };
+
+	const started = Date.now();
+	try {
+		const headers: Record<string, string> = {};
+		if (token) {
+			headers.Authorization = `Bearer ${token}`;
+			headers["x-learnharness-companion"] = token;
+		}
+		const pingRes = await fetchWithTimeout(`${base}/api/companion/ping`, { method: "GET", headers }, 3500);
+		if (!pingRes.ok) {
+			const body = (await pingRes.json().catch(() => ({}))) as { error?: string };
+			return {
+				reachable: pingRes.status === 403,
+				authorized: false,
+				serverUrl: base,
+				latencyMs: Date.now() - started,
+				error: body.error ?? `HTTP ${pingRes.status}`,
+			};
+		}
+		if (!token) {
+			return { reachable: true, authorized: false, serverUrl: base, latencyMs: Date.now() - started };
+		}
+		const sessRes = await fetchWithTimeout(`${base}/api/companion/session`, { method: "GET", headers }, 3500);
+		return {
+			reachable: true,
+			authorized: sessRes.ok,
+			serverUrl: base,
+			latencyMs: Date.now() - started,
+			...(sessRes.ok ? {} : { error: "Token revoked or expired — pair again." }),
+		};
+	} catch (err) {
+		return {
+			reachable: false,
+			authorized: false,
+			serverUrl: base,
+			error: err instanceof Error ? err.message : "Host unreachable",
+		};
+	}
+}
+
+export async function disconnectRemoteDesktop(syncFirst = true): Promise<{ synced: boolean; error?: string }> {
+	const cfg = await loadSyncConfig();
+	const base = cfg.serverUrl.trim().replace(/\/+$/, "");
+	const token = cfg.deviceToken;
+	let synced = false;
+	let syncErr: string | undefined;
+
+	if (syncFirst && base && token) {
+		try {
+			await syncWithDesktop(base, token);
+			synced = true;
+		} catch (err) {
+			syncErr = err instanceof Error ? err.message : "Could not sync before disconnect";
+		}
 	}
 
-	await saveSyncConfig({
-		serverUrl: parsed.serverUrl,
-		deviceToken: pairData.token,
-		deviceName: pairData.device?.name ?? "Prove Android",
-		lastSyncedAt: null,
-	});
-
-	const sync = await syncWithDesktop(parsed.serverUrl, pairData.token);
-	return { serverUrl: parsed.serverUrl, sync };
+	if (base && token) {
+		await fetchWithTimeout(
+			`${base}/api/companion/disconnect`,
+			{
+				method: "POST",
+				headers: {
+					Authorization: `Bearer ${token}`,
+					"x-learnharness-companion": token,
+				},
+			},
+			2500,
+		).catch(() => {});
+	}
+	return { synced, ...(syncErr ? { error: syncErr } : {}) };
 }
 
 export async function unpairDesktop(): Promise<void> {
 	const cfg = await loadSyncConfig();
+	if (cfg.serverUrl && cfg.deviceToken) {
+		await disconnectRemoteDesktop(false).catch(() => {});
+	}
 	await saveSyncConfig({
 		serverUrl: cfg.serverUrl,
 		deviceToken: null,
@@ -82,16 +225,16 @@ export async function unpairDesktop(): Promise<void> {
 }
 
 /**
- * Authenticated two-way LAN/Tailscale sync with Desktop LearnHarness.
- * 1) Push local phone changes → POST /api/sync/merge
- * 2) Pull desktop changes → GET /api/sync/export
+ * Authenticated two-way LAN/Tailscale/Tunnel sync with Desktop Prove.
+ * 1) Push local phone changes -> POST /api/sync/merge
+ * 2) Pull desktop changes -> GET /api/sync/export
  */
 export async function syncWithDesktop(overrideUrl?: string, overrideToken?: string): Promise<TwoWaySyncSummary> {
 	const cfg = await loadSyncConfig();
 	const base = (overrideUrl ?? cfg.serverUrl).trim().replace(/\/+$/, "");
 	const token = overrideToken ?? cfg.deviceToken;
 	if (!base) throw new Error("Pair with your desktop app first.");
-	if (!token) throw new Error("Scan the pairing QR code in Desktop Settings → Mobile first.");
+	if (!token) throw new Error("Scan the pairing QR code in Desktop Remote Control first.");
 
 	const authHeaders: Record<string, string> = {
 		Authorization: `Bearer ${token}`,
@@ -99,23 +242,23 @@ export async function syncWithDesktop(overrideUrl?: string, overrideToken?: stri
 	};
 
 	const localBundle = await exportLocalBundle();
-	const pushRes = await fetch(`${base}/api/sync/merge`, {
+	const pushRes = await fetchWithTimeout(`${base}/api/sync/merge`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json", ...authHeaders },
 		body: JSON.stringify(localBundle),
-	});
+	}, 12_000);
 	if (pushRes.status === 401 || pushRes.status === 403) {
 		throw new Error("Pairing expired or revoked. Scan the QR code again.");
 	}
 	if (!pushRes.ok) {
-		throw new Error(`Desktop push failed (${pushRes.status}). Check Wi-Fi / Tailscale.`);
+		throw new Error(`Desktop push failed (${pushRes.status}). Check Wi-Fi / Tailscale / Tunnel.`);
 	}
 	const pushData = (await pushRes.json()) as SyncMergeResult;
 
-	const pullRes = await fetch(`${base}/api/sync/export`, {
+	const pullRes = await fetchWithTimeout(`${base}/api/sync/export`, {
 		method: "GET",
 		headers: authHeaders,
-	});
+	}, 12_000);
 	if (!pullRes.ok) {
 		throw new Error(`Desktop pull failed (${pullRes.status}).`);
 	}

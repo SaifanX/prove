@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { readSettingsRecord } from "@/src/server";
+import { extractCompanionToken, readSettingsRecord, verifyCompanionToken } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -25,11 +25,14 @@ export async function GET(request: Request) {
 			{ status: 403, headers: corsHeaders(request) },
 		);
 	}
+	const token = extractCompanionToken(request.headers);
+	const device = token ? verifyCompanionToken(token, { forceTouch: true }) : null;
 	return NextResponse.json(
 		{
 			ok: true,
-			name: "LearnHarness",
+			name: "Prove",
 			version: process.env.LH_VERSION ?? "",
+			...(device ? { device } : {}),
 		},
 		{ headers: corsHeaders(request) },
 	);

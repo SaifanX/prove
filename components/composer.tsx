@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { ArrowRightIcon, CornerDownLeftIcon, SquareIcon } from "lucide-react";
+import { ArrowRightIcon, CornerDownLeftIcon, SparklesIcon, SquareIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { matchLessonSlashCommands, type LessonSlashCommand } from "@/src/core";
 import { PathInput } from "@/components/path-input";
 import { AttachFilesButton } from "@/components/attach-files-button";
 import { MobileAttachButton } from "@/components/mobile-attach-button";
@@ -181,6 +182,23 @@ export function Composer({
 		else if (action === "send") onSend(images?.capture);
 		else if (action === "next") onNext?.();
 	};
+	const [slashIdx, setSlashIdx] = useState(0);
+	const [slashDismissedValue, setSlashDismissedValue] = useState<string | null>(null);
+	const slashMatches = matchLessonSlashCommands(value);
+	const showSlashMenu = slashMatches.length > 0 && slashDismissedValue !== value && !starting;
+	const activeSlashIdx = Math.min(slashIdx, Math.max(0, slashMatches.length - 1));
+
+	const runSlashCommand = (cmd: LessonSlashCommand, fillOnly = false) => {
+		if (fillOnly) {
+			onChange(`${cmd.command} `);
+			setSlashDismissedValue(null);
+			return;
+		}
+		onChange(cmd.command);
+		setSlashDismissedValue(cmd.command);
+		window.requestAnimationFrame(() => onSend(images?.capture));
+	};
+
 	const ownInputRef = useRef<HTMLDivElement>(null);
 	const editorRef = inputRef ?? ownInputRef;
 	const formRef = useRef<HTMLFormElement>(null);
@@ -191,6 +209,48 @@ export function Composer({
 		act();
 	}, formRef, { rank: "compose", enabled: mainAction });
 	return (
+		<div className="relative">
+		{showSlashMenu && (
+			<div
+				role="listbox"
+				aria-label="Instant lesson commands"
+				data-testid="slash-command-menu"
+				className="absolute inset-x-0 bottom-full z-30 mb-2 overflow-hidden rounded-xl border border-border bg-popover p-1.5 shadow-xl"
+			>
+				<div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+					Instant triggers · Enter or click to run
+				</div>
+				<div className="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
+					{slashMatches.map((cmd, idx) => {
+						const selected = idx === activeSlashIdx;
+						return (
+							<button
+								key={cmd.command}
+								type="button"
+								role="option"
+								aria-selected={selected}
+								onPointerDown={(e) => e.preventDefault()}
+								onMouseEnter={() => setSlashIdx(idx)}
+								onClick={() => runSlashCommand(cmd)}
+								className={cn(
+									"flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
+									selected ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+								)}
+							>
+								<div className="flex min-w-0 items-center gap-2">
+									<SparklesIcon className="size-3 shrink-0 text-primary" aria-hidden="true" />
+									<span className="font-ui font-medium text-foreground">{cmd.command}</span>
+									<span className="truncate text-muted-foreground">{cmd.description}</span>
+								</div>
+								<span className="shrink-0 font-ui text-[10px] uppercase tracking-wider text-muted-foreground/80">
+									{cmd.title}
+								</span>
+							</button>
+						);
+					})}
+				</div>
+			</div>
+		)}
 		<form
 			ref={formRef}
 			data-testid="composer"
@@ -207,12 +267,57 @@ export function Composer({
 			<PathInput
 				ref={editorRef}
 				value={value}
-				onValueChange={onChange}
+				onValueChange={(next) => {
+					setSlashDismissedValue(null);
+					setSlashIdx(0);
+					onChange(next);
+				}}
 				onPasteImages={images?.onPasteImages}
 				defaultDropTarget={defaultDropTarget}
 				fileInsertion={fileInsertion}
 				onKeyDown={(e) => {
 					if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
+					if (showSlashMenu) {
+						if (e.key === "ArrowDown") {
+							e.preventDefault();
+							e.stopPropagation();
+							setSlashIdx((i) => (i + 1) % slashMatches.length);
+							return;
+						}
+						if (e.key === "ArrowUp") {
+							e.preventDefault();
+							e.stopPropagation();
+							setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length);
+							return;
+						}
+						if (e.key === "Tab") {
+							const chosen = slashMatches[activeSlashIdx];
+							if (chosen) {
+								e.preventDefault();
+								e.stopPropagation();
+								runSlashCommand(chosen, true);
+								return;
+							}
+						}
+						if (e.key === "Escape") {
+							controller?.claimEscape(e);
+							e.preventDefault();
+							e.stopPropagation();
+							setSlashDismissedValue(value);
+							return;
+						}
+						if (e.key === "Enter" && !e.shiftKey) {
+							const chosen = slashMatches[activeSlashIdx];
+							const firstTok = value.trimStart().split(/\s+/)[0]?.toLowerCase() ?? "";
+							// Trigger selected item if exact match without extra space, or partial prefix
+							if (chosen && (!value.includes(" ") || chosen.command !== firstTok)) {
+								e.preventDefault();
+								e.stopPropagation();
+								runSlashCommand(chosen);
+								return;
+							}
+						}
+					}
 					// Esc ends dictation before anything else Esc might someday mean
 					// here (the dictate decisions: click-again or Esc to stop).
 					// stopPropagation claims the Esc (keyboard wave A): the
@@ -279,5 +384,6 @@ export function Composer({
 				)}
 			</div>
 		</form>
+		</div>
 	);
 }

@@ -1,4 +1,5 @@
 import type { PlanBlockData, ProviderConfig, StructuredQuestion, SyncMessage } from "../types";
+import { formatMobileTeachingSkillsPrompt } from "./skills";
 
 export interface AiTurnInput {
 	kind: "teach" | "practice";
@@ -86,13 +87,17 @@ Every single time your turn asks the learner for an answer, prediction, choice, 
 ## Plan & Graph Tags (NEVER wrap in markdown code fences)
 - Roadmap/plan: <lh_plan>{"title":"Plan title","steps":[{"id":"1","label":"Step one","status":"done"},{"id":"2","label":"Current step","status":"current","parents":["1"]}]}</lh_plan>
 - Escape EVERY LaTeX backslash inside JSON strings as \`\\\\\` (e.g. \`\\\\frac{1}{2}\`).
-- Established concepts (up to 2): <lh_nodes>[{"name":"Concept","statement":"Self-contained claim."}]</lh_nodes>`;
+- Established concepts (up to 2): <lh_nodes>[{"name":"Concept","statement":"Self-contained claim."}]</lh_nodes>
+
+${formatMobileTeachingSkillsPrompt()}`;
 
 const PRACTICE_SYSTEM = `You are Prove Practice Mode. Test active recall, transfer, and reasoning without giving away theorem names or shortcuts upfront.
 - **Voice**: Direct, honest, rigorous. Never flatter wrong answers or hand-hold unless asked for a hint.
 - **Internal context**: Use [Internal Clock], [Internal Learner Telemetry] (calibration accuracy, weak/lapsed flashcards, streak), [Local Knowledge Graph matches], and [Live Web Search Results] when selecting problems, pacing deadlines, or surfacing blind spots.
 - **Math**: Always use \`$...$\` inline and \`$$...$$\` for display math.
-- **MANDATORY QUESTION RULE (ZERO PLAIN-TEXT QUESTIONS)**: NEVER write questions or A/B/C/D options in plain text. Every time you pose a problem or follow-up question, put brief grading/feedback above and ALWAYS emit ONE \`<problem>{...}</problem>\` block at the very end (NEVER inside \`\`\` fences; escape JSON LaTeX backslashes as \`\\\\\`). Use \`"type":"quiz"\` (single-select or \`"multiSelect":true,"correctIndices":[...]\`) or \`"type":"explain"\` for free-response proofs/explanations.`;
+- **MANDATORY QUESTION RULE (ZERO PLAIN-TEXT QUESTIONS)**: NEVER write questions or A/B/C/D options in plain text. Every time you pose a problem or follow-up question, put brief grading/feedback above and ALWAYS emit ONE \`<problem>{...}</problem>\` block at the very end (NEVER inside \`\`\` fences; escape JSON LaTeX backslashes as \`\\\\\`). Use \`"type":"quiz"\` (single-select or \`"multiSelect":true,"correctIndices":[...]\`) or \`"type":"explain"\` for free-response proofs/explanations.
+
+${formatMobileTeachingSkillsPrompt()}`;
 
 function escapeBrokenLatexInJson(raw: string): string {
 	// Double single LaTeX backslashes inside JSON strings (e.g. \frac, \theta, \sqrt)

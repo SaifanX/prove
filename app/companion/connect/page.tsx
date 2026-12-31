@@ -92,7 +92,7 @@ export default function CompanionConnectPage() {
 				<div className="mb-4 flex items-center gap-3">
 					<LhMark className="size-7" />
 					<div>
-						<h1 className="font-title text-xl tracking-tight">Pair with LearnHarness</h1>
+						<h1 className="font-title text-xl tracking-tight">Pair with Prove</h1>
 						<p className="text-xs text-muted-foreground">Enter the 6-character code from Desktop Settings → Mobile.</p>
 					</div>
 				</div>

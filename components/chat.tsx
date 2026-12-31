@@ -71,6 +71,7 @@ import {
 	kbdEventForAction as kbdEventForChat,
 	DISCLOSURE_KINDS,
 	DISCLOSURES,
+	LESSON_FOLLOWUP_SUGGESTIONS,
 	type ChatInput,
 	type ChatSettings,
 	type LhMessage,
@@ -85,6 +86,7 @@ import { useSessionPlanOpening } from "./session-plan-opening";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
 import { ArrowRightIcon, ListTreeIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { RemoteControlButton } from "@/components/remote-control";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDockContent } from "./plugin-question-dock";
@@ -2388,6 +2390,7 @@ export function Chat({
 					    numbers. A session without a record has no coverage ring. */}
 					{hasRecord && <CoverageRing chatId={chatId} refreshKey={coverageTick} />}
 					<SessionKindTag kind={kind} initialAppearance={initialKindAppearance} />
+					<RemoteControlButton compact />
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
 				</TopBar>
 
@@ -2496,6 +2499,25 @@ export function Chat({
 						)
 					}
 					composer={readOnlyNotice ?? (
+						<div className="flex flex-col">
+							{!busy && !pending && !compacting && messages.length > 0 && !textRef.current.trimStart().startsWith("/") && (
+								<div className="flex flex-wrap items-center gap-1.5 px-2.5 pt-2 pb-0.5" data-testid="followup-suggestions">
+									{LESSON_FOLLOWUP_SUGGESTIONS.map((s) => (
+										<button
+											key={s.command}
+											type="button"
+											onClick={() => {
+												if (!canStartModelWork()) return;
+												void prepareText(s.command);
+											}}
+											className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-background/80 px-2.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground"
+										>
+											<span className="font-medium text-foreground">{s.label}</span>
+											<span className="font-ui text-[10px] opacity-70">{s.command}</span>
+										</button>
+									))}
+								</div>
+							)}
 						<ChatSessionComposer
 							// Stop aborts ANY in-flight turn (stream-reattach wave): the
 							// square renders while a reattached/wake turn runs too — the
@@ -2520,6 +2542,7 @@ export function Chat({
 							onNext={sendNext}
 							placeholder={nextReady ? "Ask anything, or press Enter for the next one." : shape === "free" ? "Ask anything…" : undefined}
 						/>
+						</div>
 					)}
 					onSubmitAnswer={(output) => {
 						if (!pending || !canStartModelWork()) return;

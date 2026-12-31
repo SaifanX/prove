@@ -3,6 +3,7 @@
 const { createHash, timingSafeEqual } = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
+const net = require("node:net");
 const path = require("node:path");
 
 const DESKTOP_HEADER = "x-learnharness-desktop";
@@ -159,7 +160,10 @@ function createCompanionProxyManager({ targetOrigin, dataDir, desktopSecret, log
 					headers,
 				},
 				(proxyRes) => {
-					res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+					res.writeHead(proxyRes.statusCode || 502, {
+						...proxyRes.headers,
+						"x-accel-buffering": "no",
+					});
 					proxyRes.pipe(res);
 				},
 			);
@@ -172,6 +176,34 @@ function createCompanionProxyManager({ targetOrigin, dataDir, desktopSecret, log
 				}
 			});
 			req.pipe(proxyReq);
+		});
+
+		nextServer.on("upgrade", (req, socket, head) => {
+			if (!isAuthorized(req)) {
+				socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+				socket.destroy();
+				return;
+			}
+			const upstream = net.connect(Number(target.port), target.hostname, () => {
+				const hdrLines = [`${req.method || "GET"} ${req.url || "/"} HTTP/${req.httpVersion || "1.1"}`];
+				for (const [k, v] of Object.entries(req.headers)) {
+					if (k.toLowerCase() === DESKTOP_HEADER) continue;
+					const key = k.toLowerCase() === "host" ? "host" : k;
+					const val = k.toLowerCase() === "host" ? target.host : v;
+					if (Array.isArray(val)) {
+						for (const item of val) hdrLines.push(`${key}: ${item}`);
+					} else if (val !== undefined) {
+						hdrLines.push(`${key}: ${val}`);
+					}
+				}
+				if (desktopSecret) hdrLines.push(`${DESKTOP_HEADER}: ${desktopSecret}`);
+				upstream.write(`${hdrLines.join("\r\n")}\r\n\r\n`);
+				if (head && head.length) upstream.write(head);
+				upstream.pipe(socket);
+				socket.pipe(upstream);
+			});
+			upstream.on("error", () => socket.destroy());
+			socket.on("error", () => upstream.destroy());
 		});
 
 		await new Promise((resolve, reject) => {

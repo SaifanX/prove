@@ -7,6 +7,7 @@ import { RightPanelRegion, RightPanelRevealButton } from "./right-panel";
 import { ChevronDownIcon, DumbbellIcon } from "lucide-react";
 import { GraphView } from "@/components/graph-view";
 import { MinimalHome } from "@/components/minimal-home";
+import { RemoteControlButton } from "@/components/remote-control";
 import { SetupDialog } from "@/components/setup-dialog";
 import { ComposerActions, NodePickerControl } from "@/components/composer-actions";
 import { useModelSetup, selectedModelUnavailable, openModelPicker, ZeroKeysPill } from "@/components/setup-cta";
@@ -461,7 +462,10 @@ export function Home({
 						<RecordSwitcher records={homeRecords} current={record} onPick={pickRecord} />
 					</div>
 				)}
-				<RightPanelRevealButton target={surfaceTarget} floating />
+				<div className="pointer-events-auto ml-auto flex items-center gap-2">
+					<RemoteControlButton />
+					<RightPanelRevealButton target={surfaceTarget} floating />
+				</div>
 			</header>
 			</div>
 			<RightPanelRegion regionRef={panelRef} />

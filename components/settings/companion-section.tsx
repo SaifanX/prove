@@ -70,8 +70,9 @@ export function CompanionSection({
 			if (ok) {
 				const syncResult = await window.lh?.syncCompanion?.();
 				if (syncResult?.devMode) {
-					setStatus("Saved. In dev mode, run `next dev -H 0.0.0.0` to accept LAN connections.");
+					setStatus("Saved. Dev server listens on 0.0.0.0 so LAN & tunnel clients can connect directly.");
 				}
+				window.dispatchEvent(new CustomEvent("lh:companion-updated"));
 				await refreshDevices();
 			}
 		} finally {
@@ -105,7 +106,7 @@ export function CompanionSection({
 			const offerUrls = data.urls ?? urls;
 			const primaryUrl = offerUrls[0];
 			const payload = primaryUrl
-				? `${primaryUrl.replace(/\/+$/, "")}/companion/connect?code=${encodeURIComponent(data.code)}`
+				? `${primaryUrl.replace(/\/+$/, "")}/companion/connect?code=${encodeURIComponent(data.code)}&urls=${encodeURIComponent(JSON.stringify(offerUrls))}`
 				: JSON.stringify({ v: 1, urls: offerUrls, code: data.code });
 			const qrDataUrl = await QRCode.toDataURL(payload, { width: 196, margin: 1 });
 			setPairing({
@@ -125,7 +126,10 @@ export function CompanionSection({
 		setBusy(true);
 		try {
 			const res = await fetch(`/api/companion/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
-			if (res.ok) setDevices((prev) => prev.filter((d) => d.id !== id));
+			if (res.ok) {
+				setDevices((prev) => prev.filter((d) => d.id !== id));
+				window.dispatchEvent(new CustomEvent("lh:companion-updated"));
+			}
 		} finally {
 			setBusy(false);
 		}

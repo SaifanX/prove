@@ -34,6 +34,7 @@ import {
 	ChevronRight,
 	ChevronUp,
 	Copy,
+	CornerDownRight,
 	FileText,
 	ImagePlus,
 	Layers,
@@ -46,9 +47,11 @@ import {
 	RotateCcw,
 	Search,
 	Settings2,
+	Sparkles,
 	Square,
 	SquarePen,
 	Waypoints,
+	Wrench,
 	X,
 } from "lucide-react-native";
 import {
@@ -78,6 +81,11 @@ import {
 	sanitizeMessageForDisplay,
 } from "../ai/providers";
 import { buildToolContext } from "../ai/tools";
+import {
+	MOBILE_FOLLOWUP_SUGGESTIONS,
+	matchMobileSlashCommands,
+	type MobileSlashCommand,
+} from "../ai/skills";
 import { transcribeAudioFile } from "../lib/voice";
 import { scheduleCloudSync } from "../lib/convex-auth";
 import { DEFAULT_AGENT_CONFIG, DEFAULT_PROVIDER_CONFIG, loadProviderConfig, saveProviderConfig } from "../lib/secure-config";
@@ -859,6 +867,12 @@ const MessageRow = React.memo(function MessageRow({
 }) {
 	const { theme } = useTheme();
 	const [showThinking, setShowThinking] = useState(false);
+	const [copied, setCopied] = useState(false);
+	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	useEffect(() => () => {
+		if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+	}, []);
 
 	const sanitized = useMemo(() => sanitizeMessageForDisplay(item), [item]);
 
@@ -948,9 +962,20 @@ const MessageRow = React.memo(function MessageRow({
 				/>
 			)}
 			<View style={styles.actionBar}>
-				<Pressable onPress={() => onCopyText(sanitized.text || item.text)} style={[styles.actionBtn, { borderColor: theme.hairline }]} hitSlop={6}>
-					<Copy color={theme.textMuted} size={12} />
-					<Text style={[styles.actionText, { color: theme.textMuted }]}>Copy</Text>
+				<Pressable
+					onPress={() => {
+						onCopyText(sanitized.text || item.text);
+						setCopied(true);
+						if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+						copyTimerRef.current = setTimeout(() => setCopied(false), 1500);
+					}}
+					style={[styles.actionBtn, { borderColor: copied ? theme.success : theme.hairline }]}
+					hitSlop={6}
+				>
+					{copied ? <Check color={theme.success} size={12} /> : <Copy color={theme.textMuted} size={12} />}
+					<Text style={[styles.actionText, { color: copied ? theme.success : theme.textMuted }]}>
+						{copied ? "Copied" : "Copy"}
+					</Text>
 				</Pressable>
 				<Pressable
 					onPress={() => onOpenSideChat(item)}
@@ -1022,8 +1047,10 @@ export function ChatScreen({
 	const [findQuery, setFindQuery] = useState("");
 	const [findCursor, setFindCursor] = useState(0);
 	const [lastError, setLastError] = useState<{ message: string; retryText: string } | null>(null);
+	const [lastToolNote, setLastToolNote] = useState<string | null>(null);
 	const [showScrollDown, setShowScrollDown] = useState(false);
 	const [draftResumed, setDraftResumed] = useState(false);
+	const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
 
 	const listRef = useRef<FlatList<SyncMessage> | null>(null);
 	const draftKey = chatId ?? "__draft__";
@@ -1370,9 +1397,15 @@ export function ChatScreen({
 				: textToSend || (attachedPdf ? `Summarize and help me understand ${attachedPdf.name}.` : "Help me understand this image.");
 
 			const { context: toolContext, trace } = await buildToolContext(cfg, promptWithReasoning, active.id);
+			const usedParts: string[] = [];
+			if (trace.activeSkill) usedParts.push(`Skill: ${trace.activeSkill}`);
+			if (trace.usedGraph > 0) usedParts.push(`Graph (${trace.usedGraph})`);
+			if (trace.usedSessions > 0) usedParts.push(`Sessions (${trace.usedSessions})`);
 			if (trace.usedWeb > 0) {
+				usedParts.push(`Web (${trace.usedWeb})`);
 				dialog.toast(`Used ${trace.usedWeb} web search results`, "info");
 			}
+			setLastToolNote(usedParts.length > 0 ? usedParts.join(" · ") : null);
 
 			const reply = await callAiProvider(cfg, {
 				kind: active.kind,
@@ -1977,6 +2010,108 @@ export function ChatScreen({
 			) : (
 				/* Gemini-style clean pill composer */
 				<View style={styles.composerOuter}>
+					{(() => {
+						const slashMatches = matchMobileSlashCommands(input);
+						if (slashMatches.length > 0 && slashDismissedFor !== input && !sending) {
+							return (
+								<View style={[styles.slashMenu, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+									<View style={styles.slashMenuHeader}>
+										<Text style={[styles.slashHeaderText, { color: theme.textMuted }]}>
+											INSTANT TRIGGERS · TAP TO RUN
+										</Text>
+										<Pressable onPress={() => setSlashDismissedFor(input)} hitSlop={8}>
+											<X color={theme.textMuted} size={13} />
+										</Pressable>
+									</View>
+									<ScrollView style={{ maxHeight: 220 }} keyboardShouldPersistTaps="handled">
+										{slashMatches.map((cmd: MobileSlashCommand) => (
+											<View key={cmd.command} style={[styles.slashRow, { borderTopColor: theme.hairline }]}>
+												<Pressable
+													onPress={() => {
+														haptic.tap();
+														if (draftTimerRef.current) {
+															clearTimeout(draftTimerRef.current);
+															draftTimerRef.current = null;
+														}
+														setInput("");
+														setSlashDismissedFor(null);
+														setDraftResumed(false);
+														void setChatDraft(draftKeyRef.current, "");
+														void sendTurn(cmd.command);
+													}}
+													style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8 }}
+												>
+													<Sparkles color={theme.accent} size={14} />
+													<View style={{ flex: 1 }}>
+														<Text style={{ fontSize: 13, fontWeight: "700", color: theme.text }}>
+															{cmd.command}{" "}
+															<Text style={{ fontWeight: "500", color: theme.textMuted }}>· {cmd.title}</Text>
+														</Text>
+														<Text style={{ fontSize: 11, color: theme.textMuted }} numberOfLines={1}>
+															{cmd.description}
+														</Text>
+													</View>
+												</Pressable>
+												<Pressable
+													onPress={() => {
+														haptic.select();
+														updateComposerInput(`${cmd.command} `);
+													}}
+													hitSlop={8}
+													style={styles.slashFillBtn}
+													accessibilityLabel={`Fill ${cmd.command}`}
+												>
+													<CornerDownRight color={theme.textMuted} size={14} />
+												</Pressable>
+											</View>
+										))}
+									</ScrollView>
+								</View>
+							);
+						}
+						if (!sending && !input.trim() && !image && !pdf && (chat?.messages.length ?? 0) > 0) {
+							return (
+								<View style={{ gap: 5 }}>
+									{lastToolNote && (
+										<View style={[styles.toolTimelinePill, { borderColor: theme.hairline, backgroundColor: theme.surface }]}>
+											<Wrench color={theme.textMuted} size={11} />
+											<Text style={{ fontSize: 11, color: theme.textMuted }} numberOfLines={1}>
+												{lastToolNote}
+											</Text>
+										</View>
+									)}
+									<ScrollView
+										horizontal
+										showsHorizontalScrollIndicator={false}
+										keyboardShouldPersistTaps="handled"
+										contentContainerStyle={styles.suggestRow}
+									>
+										{MOBILE_FOLLOWUP_SUGGESTIONS.map((s) => (
+											<Pressable
+												key={s.command}
+												onPress={() => {
+													haptic.select();
+													void sendTurn(s.command);
+												}}
+												style={({ pressed }) => [
+													styles.suggestChip,
+													{
+														borderColor: theme.hairline,
+														backgroundColor: theme.surface,
+														opacity: pressed ? 0.72 : 1,
+													},
+												]}
+											>
+												<Text style={{ fontSize: 11, fontWeight: "600", color: theme.text }}>{s.label}</Text>
+												<Text style={{ fontSize: 10, color: theme.textMuted }}>{s.command}</Text>
+											</Pressable>
+										))}
+									</ScrollView>
+								</View>
+							);
+						}
+						return null;
+					})()}
 					{draftResumed && input.trim().length > 0 && (
 						<View style={[styles.draftPillRow, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
 							<Text style={{ fontSize: 11, fontWeight: "600", color: theme.textMuted, flex: 1 }}>
@@ -2299,4 +2434,12 @@ const styles = StyleSheet.create({
 	revealWrap: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderTopWidth: 1 },
 	revealPill: { flex: 1, flexDirection: "row", alignItems: "center", borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, gap: 8 },
 	revealDismiss: { width: 42, height: 42, borderRadius: 12, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+	slashMenu: { borderWidth: 1, borderRadius: 14, overflow: "hidden", marginBottom: 4 },
+	slashMenuHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, paddingVertical: 7 },
+	slashHeaderText: { fontSize: 10, fontWeight: "700", letterSpacing: 1.0 },
+	slashRow: { flexDirection: "row", alignItems: "center", borderTopWidth: 1, paddingHorizontal: 12, gap: 8 },
+	slashFillBtn: { padding: 6 },
+	toolTimelinePill: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 5, borderWidth: 1, borderRadius: 99, paddingHorizontal: 9, paddingVertical: 3 },
+	suggestRow: { gap: 6, paddingVertical: 2 },
+	suggestChip: { flexDirection: "row", alignItems: "center", gap: 5, borderWidth: 1, borderRadius: 99, paddingHorizontal: 11, paddingVertical: 6 },
 });
