@@ -472,3 +472,180 @@ export const wipeAllTestData = internalMutation({
 		return { ok: true, deleted: counts };
 	},
 });
+
+/** Clear all chats, messages, graphs, flashcards, study events, and sync ops while keeping auth accounts intact. */
+export const clearAllAppData = internalMutation({
+	args: {},
+	handler: async (ctx) => {
+		const tables = [
+			"chats",
+			"messages",
+			"graphNodes",
+			"graphChains",
+			"flashcards",
+			"studyEvents",
+			"studyPreferences",
+			"syncOps",
+		] as const;
+		const deleted: Record<string, number> = {};
+		for (const table of tables) {
+			const rows = await ctx.db.query(table).collect();
+			for (const row of rows) {
+				await ctx.db.delete(row._id);
+			}
+			deleted[table] = rows.length;
+		}
+		return { ok: true, deleted };
+	},
+});
+
+/** Seed a single chat + its messages into a specific user account. */
+export const seedUserChat = internalMutation({
+	args: {
+		userId: v.id("users"),
+		chat: v.object({
+			id: v.string(),
+			title: v.string(),
+			kind: v.union(v.literal("teach"), v.literal("practice")),
+			createdAt: v.string(),
+			updatedAt: v.string(),
+			messages: v.array(
+				v.object({
+					id: v.string(),
+					role: v.union(v.literal("user"), v.literal("assistant")),
+					text: v.string(),
+					questionJson: v.optional(v.string()),
+					answerJson: v.optional(v.string()),
+					planJson: v.optional(v.string()),
+					thinking: v.optional(v.string()),
+					attachmentJson: v.optional(v.string()),
+					confidence: v.optional(v.number()),
+					createdAt: v.string(),
+				}),
+			),
+		}),
+	},
+	handler: async (ctx, args) => {
+		const existing = await ctx.db
+			.query("chats")
+			.withIndex("by_user_chatId", (q) => q.eq("userId", args.userId).eq("chatId", args.chat.id))
+			.unique();
+		if (!existing) {
+			await ctx.db.insert("chats", {
+				userId: args.userId,
+				chatId: args.chat.id,
+				title: args.chat.title,
+				kind: args.chat.kind,
+				createdAt: args.chat.createdAt,
+				updatedAt: args.chat.updatedAt,
+				version: 1,
+				deleted: false,
+			});
+		}
+		for (const msg of args.chat.messages) {
+			await ctx.db.insert("messages", {
+				userId: args.userId,
+				messageId: msg.id,
+				chatId: args.chat.id,
+				role: msg.role,
+				text: msg.text,
+				questionJson: msg.questionJson,
+				answerJson: msg.answerJson,
+				planJson: msg.planJson,
+				thinking: msg.thinking,
+				attachmentJson: msg.attachmentJson,
+				confidence: msg.confidence,
+				createdAt: msg.createdAt,
+			});
+		}
+		return { ok: true, chatId: args.chat.id, messages: args.chat.messages.length };
+	},
+});
+
+/** Seed graph nodes, chains, and flashcards into a specific user account. */
+export const seedUserGraphAndCards = internalMutation({
+	args: {
+		userId: v.id("users"),
+		nodes: v.array(
+			v.object({
+				id: v.string(),
+				name: v.string(),
+				statement: v.string(),
+				sessionId: v.optional(v.string()),
+				createdAt: v.string(),
+				updatedAt: v.optional(v.string()),
+			}),
+		),
+		chains: v.array(
+			v.object({
+				id: v.string(),
+				premises: v.array(v.string()),
+				conclusion: v.string(),
+				sessionId: v.optional(v.string()),
+				createdAt: v.string(),
+			}),
+		),
+		flashcards: v.array(
+			v.object({
+				id: v.string(),
+				deck: v.string(),
+				front: v.string(),
+				back: v.string(),
+				dueAt: v.string(),
+				intervalDays: v.number(),
+				ease: v.number(),
+				reps: v.number(),
+				lapses: v.number(),
+				updatedAt: v.string(),
+			}),
+		),
+	},
+	handler: async (ctx, args) => {
+		for (const n of args.nodes) {
+			await ctx.db.insert("graphNodes", {
+				userId: args.userId,
+				nodeId: n.id,
+				name: n.name,
+				statement: n.statement,
+				sessionId: n.sessionId,
+				createdAt: n.createdAt,
+				updatedAt: n.updatedAt ?? n.createdAt,
+				version: 1,
+				deleted: false,
+			});
+		}
+		for (const ch of args.chains) {
+			await ctx.db.insert("graphChains", {
+				userId: args.userId,
+				chainId: ch.id,
+				premises: ch.premises,
+				conclusion: ch.conclusion,
+				sessionId: ch.sessionId,
+				createdAt: ch.createdAt,
+			});
+		}
+		for (const f of args.flashcards) {
+			await ctx.db.insert("flashcards", {
+				userId: args.userId,
+				cardId: f.id,
+				deck: f.deck,
+				front: f.front,
+				back: f.back,
+				dueAt: f.dueAt,
+				intervalDays: f.intervalDays,
+				ease: f.ease,
+				reps: f.reps,
+				lapses: f.lapses,
+				updatedAt: f.updatedAt,
+				version: 1,
+				deleted: false,
+			});
+		}
+		return {
+			ok: true,
+			nodes: args.nodes.length,
+			chains: args.chains.length,
+			flashcards: args.flashcards.length,
+		};
+	},
+});

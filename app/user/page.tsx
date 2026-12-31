@@ -4,13 +4,13 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuthActions } from "@convex-dev/auth/react";
-import { ArrowLeft, Check, Copy, LogOut, RefreshCw, User } from "lucide-react";
+import { ArrowLeft, LogOut, RefreshCw, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 interface ViewerPayload {
 	authenticated: boolean;
 	viewer: {
-		userId: string;
+		username: string;
 		counts: {
 			chats: number;
 			nodes: number;
@@ -26,7 +26,6 @@ export default function UserPage() {
 	const [data, setData] = useState<ViewerPayload | null>(null);
 	const [syncing, setSyncing] = useState(false);
 	const [status, setStatus] = useState<string | null>(null);
-	const [copied, setCopied] = useState(false);
 
 	const loadViewer = useCallback(async () => {
 		setLoading(true);
@@ -76,14 +75,6 @@ export default function UserPage() {
 		router.refresh();
 	};
 
-	const copyUserId = async () => {
-		const id = data?.viewer?.userId;
-		if (!id) return;
-		await navigator.clipboard.writeText(id);
-		setCopied(true);
-		setTimeout(() => setCopied(false), 1500);
-	};
-
 	return (
 		<main className="mx-auto flex min-h-dvh w-full max-w-2xl flex-col gap-6 px-6 py-10">
 			<div className="flex items-center justify-between gap-3">
@@ -128,23 +119,12 @@ export default function UserPage() {
 					</div>
 				) : (
 					<>
-						<div className="rounded-lg border border-border/70 bg-muted/20 p-3.5 space-y-1.5">
+						<div className="rounded-lg border border-border/70 bg-muted/20 p-3.5 space-y-1">
 							<div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-								Convex User ID
+								Username
 							</div>
-							<div className="flex items-center justify-between gap-2">
-								<code className="text-xs font-mono text-foreground break-all">
-									{data.viewer.userId}
-								</code>
-								<Button
-									size="sm"
-									variant="ghost"
-									onClick={() => void copyUserId()}
-									className="h-7 px-2 text-xs shrink-0"
-								>
-									{copied ? <Check className="size-3.5 mr-1" /> : <Copy className="size-3.5 mr-1" />}
-									{copied ? "Copied" : "Copy"}
-								</Button>
+							<div className="text-sm font-semibold text-foreground">
+								{data.viewer.username}
 							</div>
 						</div>
 
