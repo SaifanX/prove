@@ -9,7 +9,7 @@ export const pullBundle = query({
 		const userId = await getAuthUserId(ctx);
 		if (!userId) throw new Error("Unauthenticated");
 
-		const [chats, messages, nodes, chains, flashcards, studyEvents, studyPref] = await Promise.all([
+		const [chats, messages, nodes, chains, flashcards, studyEvents, studyPref, topics, notes, onboarding] = await Promise.all([
 			ctx.db.query("chats").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
 			ctx.db.query("messages").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
 			ctx.db.query("graphNodes").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
@@ -17,6 +17,9 @@ export const pullBundle = query({
 			ctx.db.query("flashcards").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
 			ctx.db.query("studyEvents").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
 			ctx.db.query("studyPreferences").withIndex("by_user", (q) => q.eq("userId", userId)).first(),
+			ctx.db.query("topics").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
+			ctx.db.query("notes").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
+			ctx.db.query("onboardingState").withIndex("by_user", (q) => q.eq("userId", userId)).first(),
 		]);
 
 		const msgsByChat = new Map<string, typeof messages>();
@@ -35,6 +38,9 @@ export const pullBundle = query({
 					id: c.chatId,
 					title: c.title,
 					kind: c.kind,
+					mode: c.mode,
+					topicId: c.topicId,
+					archived: c.archived,
 					createdAt: c.createdAt,
 					updatedAt: c.updatedAt,
 					version: c.version ?? 1,
@@ -59,6 +65,7 @@ export const pullBundle = query({
 					id: n.nodeId,
 					name: n.name,
 					statement: n.statement,
+					topicId: n.topicId,
 					sessionId: n.sessionId,
 					createdAt: n.createdAt,
 					updatedAt: n.updatedAt ?? n.createdAt,
@@ -74,6 +81,9 @@ export const pullBundle = query({
 			flashcards: flashcards.map((f) => ({
 				id: f.cardId,
 				deck: f.deck,
+				topicId: f.topicId,
+				sourceNoteId: f.sourceNoteId,
+				sourceNodeId: f.sourceNodeId,
 				front: f.front,
 				back: f.back,
 				dueAt: f.dueAt,
@@ -94,6 +104,41 @@ export const pullBundle = query({
 			restDaysUpdatedAt: studyPref?.updatedAt,
 			deletedChatIds: chats.filter((c) => c.deleted).map((c) => c.chatId),
 			deletedNodeIds: nodes.filter((n) => n.deleted).map((n) => n.nodeId),
+			topics: topics
+				.filter((t) => !t.deleted)
+				.map((t) => ({
+					id: t.topicId,
+					name: t.name,
+					description: t.description,
+					color: t.color,
+					createdAt: t.createdAt,
+					updatedAt: t.updatedAt,
+					version: t.version ?? 1,
+				})),
+			notes: notes
+				.filter((n) => !n.deleted)
+				.map((n) => ({
+					id: n.noteId,
+					topicId: n.topicId,
+					title: n.title,
+					content: n.content,
+					linkedNodeIds: n.linkedNodeIds,
+					linkedChatIds: n.linkedChatIds,
+					createdAt: n.createdAt,
+					updatedAt: n.updatedAt,
+					version: n.version ?? 1,
+				})),
+			deletedTopicIds: topics.filter((t) => t.deleted).map((t) => t.topicId),
+			deletedNoteIds: notes.filter((n) => n.deleted).map((n) => n.noteId),
+			onboardingState: onboarding
+				? {
+						completed: onboarding.completed,
+						currentStep: onboarding.currentStep,
+						goals: onboarding.goals,
+						firstTopicId: onboarding.firstTopicId,
+						updatedAt: onboarding.updatedAt,
+					}
+				: undefined,
 		};
 	},
 });
@@ -176,6 +221,47 @@ export const pushBundle = mutation({
 		restDaysUpdatedAt: v.optional(v.string()),
 		deletedChatIds: v.optional(v.array(v.string())),
 		deletedNodeIds: v.optional(v.array(v.string())),
+		topics: v.optional(
+			v.array(
+				v.object({
+					id: v.string(),
+					name: v.string(),
+					description: v.optional(v.string()),
+					color: v.optional(v.string()),
+					createdAt: v.string(),
+					updatedAt: v.string(),
+					version: v.optional(v.number()),
+					deleted: v.optional(v.boolean()),
+				}),
+			),
+		),
+		notes: v.optional(
+			v.array(
+				v.object({
+					id: v.string(),
+					topicId: v.optional(v.string()),
+					title: v.string(),
+					content: v.string(),
+					linkedNodeIds: v.optional(v.array(v.string())),
+					linkedChatIds: v.optional(v.array(v.string())),
+					createdAt: v.string(),
+					updatedAt: v.string(),
+					version: v.optional(v.number()),
+					deleted: v.optional(v.boolean()),
+				}),
+			),
+		),
+		onboardingState: v.optional(
+			v.object({
+				completed: v.boolean(),
+				currentStep: v.number(),
+				goals: v.array(v.string()),
+				firstTopicId: v.optional(v.string()),
+				updatedAt: v.string(),
+			}),
+		),
+		deletedTopicIds: v.optional(v.array(v.string())),
+		deletedNoteIds: v.optional(v.array(v.string())),
 	},
 	handler: async (ctx, args) => {
 		const userId = await getAuthUserId(ctx);
@@ -402,6 +488,122 @@ export const pushBundle = mutation({
 				await ctx.db.patch(pref._id, {
 					restDays: mergedRest,
 					updatedAt: incomingPrefTs >= existingPrefTs ? (args.restDaysUpdatedAt ?? nowIso) : pref.updatedAt,
+				});
+			}
+		}
+
+		// Topics upsert & tombstone
+		const delTopics = new Set(args.deletedTopicIds ?? []);
+		for (const tid of delTopics) {
+			const row = await ctx.db
+				.query("topics")
+				.withIndex("by_user_topicId", (q) => q.eq("userId", userId).eq("topicId", tid))
+				.unique();
+			if (row) await ctx.db.patch(row._id, { deleted: true, updatedAt: nowIso });
+		}
+		for (const topic of args.topics ?? []) {
+			if (topic.deleted || delTopics.has(topic.id)) continue;
+			const existing = await ctx.db
+				.query("topics")
+				.withIndex("by_user_topicId", (q) => q.eq("userId", userId).eq("topicId", topic.id))
+				.unique();
+			if (!existing) {
+				await ctx.db.insert("topics", {
+					userId,
+					topicId: topic.id,
+					name: topic.name,
+					description: topic.description,
+					color: topic.color,
+					createdAt: topic.createdAt,
+					updatedAt: topic.updatedAt,
+					version: topic.version ?? 1,
+					deleted: false,
+				});
+			} else if (!existing.deleted) {
+				const incomingVer = topic.version ?? 1;
+				const existingVer = existing.version ?? 1;
+				if (incomingVer >= existingVer && Date.parse(topic.updatedAt) >= Date.parse(existing.updatedAt)) {
+					await ctx.db.patch(existing._id, {
+						name: topic.name,
+						description: topic.description,
+						color: topic.color,
+						updatedAt: topic.updatedAt,
+						version: Math.max(existingVer, incomingVer),
+					});
+				}
+			}
+		}
+
+		// Notes upsert & tombstone
+		const delNotes = new Set(args.deletedNoteIds ?? []);
+		for (const nid of delNotes) {
+			const row = await ctx.db
+				.query("notes")
+				.withIndex("by_user_noteId", (q) => q.eq("userId", userId).eq("noteId", nid))
+				.unique();
+			if (row) await ctx.db.patch(row._id, { deleted: true, updatedAt: nowIso });
+		}
+		for (const note of args.notes ?? []) {
+			if (note.deleted || delNotes.has(note.id)) continue;
+			const existing = await ctx.db
+				.query("notes")
+				.withIndex("by_user_noteId", (q) => q.eq("userId", userId).eq("noteId", note.id))
+				.unique();
+			if (!existing) {
+				await ctx.db.insert("notes", {
+					userId,
+					noteId: note.id,
+					topicId: note.topicId,
+					title: note.title,
+					content: note.content,
+					linkedNodeIds: note.linkedNodeIds,
+					linkedChatIds: note.linkedChatIds,
+					createdAt: note.createdAt,
+					updatedAt: note.updatedAt,
+					version: note.version ?? 1,
+					deleted: false,
+				});
+			} else if (!existing.deleted) {
+				const incomingVer = note.version ?? 1;
+				const existingVer = existing.version ?? 1;
+				if (incomingVer >= existingVer && Date.parse(note.updatedAt) >= Date.parse(existing.updatedAt)) {
+					await ctx.db.patch(existing._id, {
+						topicId: note.topicId,
+						title: note.title,
+						content: note.content,
+						linkedNodeIds: note.linkedNodeIds,
+						linkedChatIds: note.linkedChatIds,
+						updatedAt: note.updatedAt,
+						version: Math.max(existingVer, incomingVer),
+					});
+				}
+			}
+		}
+
+		// Onboarding state sync (monotonic completion + latest step)
+		if (args.onboardingState) {
+			const existingOb = await ctx.db
+				.query("onboardingState")
+				.withIndex("by_user", (q) => q.eq("userId", userId))
+				.first();
+			if (!existingOb) {
+				await ctx.db.insert("onboardingState", {
+					userId,
+					completed: args.onboardingState.completed,
+					currentStep: args.onboardingState.currentStep,
+					goals: args.onboardingState.goals,
+					firstTopicId: args.onboardingState.firstTopicId,
+					updatedAt: args.onboardingState.updatedAt,
+				});
+			} else {
+				const incomingTs = Date.parse(args.onboardingState.updatedAt) || 0;
+				const existingTs = Date.parse(existingOb.updatedAt) || 0;
+				await ctx.db.patch(existingOb._id, {
+					completed: existingOb.completed || args.onboardingState.completed,
+					currentStep: incomingTs >= existingTs ? args.onboardingState.currentStep : existingOb.currentStep,
+					goals: incomingTs >= existingTs ? args.onboardingState.goals : existingOb.goals,
+					firstTopicId: args.onboardingState.firstTopicId ?? existingOb.firstTopicId,
+					updatedAt: incomingTs >= existingTs ? args.onboardingState.updatedAt : existingOb.updatedAt,
 				});
 			}
 		}

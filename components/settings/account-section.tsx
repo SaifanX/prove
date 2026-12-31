@@ -73,6 +73,21 @@ export function AccountSection() {
 					<Button
 						size="sm"
 						variant="outline"
+						onClick={async () => {
+							await fetch("/api/onboarding", {
+								method: "POST",
+								headers: { "Content-Type": "application/json" },
+								body: JSON.stringify({ completed: false, currentStep: 0 }),
+							});
+							window.location.href = "/";
+						}}
+						className="transition-[transform,opacity] duration-100 active:scale-[0.97]"
+					>
+						Replay Onboarding
+					</Button>
+					<Button
+						size="sm"
+						variant="outline"
 						onClick={() => void handleSignOut()}
 						className="transition-[transform,opacity] duration-100 active:scale-[0.97]"
 					>

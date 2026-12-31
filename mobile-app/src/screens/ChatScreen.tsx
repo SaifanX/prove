@@ -76,6 +76,7 @@ import {
 	setChatDraft,
 	setQuestionDraft,
 	togglePinChat,
+	upsertNote,
 } from "../db/store";
 import {
 	estimateChatCost,
@@ -856,6 +857,7 @@ const MessageRow = React.memo(function MessageRow({
 	sending,
 	onSubmitAnswer,
 	onMakeFlashcard,
+	onSaveNote,
 	onQuickSaveCard,
 	onOpenSideChat,
 	onCopyText,
@@ -870,6 +872,7 @@ const MessageRow = React.memo(function MessageRow({
 	sending: boolean;
 	onSubmitAnswer: (messageId: string, summary: string, answerStateJson: string, thinking?: string, confidence?: number) => void;
 	onMakeFlashcard: (item: SyncMessage) => void;
+	onSaveNote?: (item: SyncMessage) => void;
 	onQuickSaveCard: (front: string, back: string) => void;
 	onOpenSideChat: (item: SyncMessage) => void;
 	onCopyText: (text: string) => void;
@@ -1073,6 +1076,12 @@ const MessageRow = React.memo(function MessageRow({
 					<Layers color={theme.textMuted} size={12} />
 					<Text style={[styles.actionText, { color: theme.textMuted }]}>Flashcard</Text>
 				</Pressable>
+				{onSaveNote ? (
+					<Pressable onPress={() => onSaveNote(item)} style={[styles.actionBtn, { borderColor: theme.hairline }]} hitSlop={6}>
+						<BookmarkPlus color={theme.textMuted} size={12} />
+						<Text style={[styles.actionText, { color: theme.textMuted }]}>Note</Text>
+					</Pressable>
+				) : null}
 				{isLastAssistant && !sending && (
 					<Pressable onPress={onRegenerate} style={[styles.actionBtn, { borderColor: theme.hairline }]} hitSlop={6}>
 						<RefreshCw color={theme.textMuted} size={12} />
@@ -1509,6 +1518,26 @@ export function ChatScreen({
 		}
 	}, [chat, sending, image, pdf, onCreated, onTitleChange, dialog]);
 
+	const handleSaveAsNote = useCallback(async (item: SyncMessage) => {
+		const cleanText = sanitizeMessageForDisplay(item).text || item.text;
+		if (!cleanText.trim()) return;
+		const title = await dialog.prompt({
+			title: "Save explanation as note",
+			initialValue: chat?.title ? `${chat.title} — Note` : "Session Note",
+			placeholder: "Note title…",
+			confirmLabel: "Save Note",
+		});
+		if (!title?.trim()) return;
+		await upsertNote({
+			title: title.trim(),
+			content: cleanText,
+			linkedChatIds: chat?.id ? [chat.id] : undefined,
+		});
+		scheduleCloudSync();
+		haptic.success();
+		dialog.toast("Saved to Knowledge Notes", "success");
+	}, [chat?.id, chat?.title, dialog]);
+
 	const handleMakeFlashcard = useCallback(async (item: SyncMessage) => {
 		const front = await dialog.prompt({
 			title: "Flashcard question (front)",
@@ -1831,6 +1860,7 @@ export function ChatScreen({
 					void handleSubmitQuestionAnswer(msgId, summary, answerStateJson, thinking, conf)
 				}
 				onMakeFlashcard={(m) => void handleMakeFlashcard(m)}
+				onSaveNote={(m) => void handleSaveAsNote(m)}
 				onQuickSaveCard={(f, b) => void handleQuickSaveCard(f, b)}
 				onOpenSideChat={(m) => {
 					haptic.select();
@@ -1843,7 +1873,7 @@ export function ChatScreen({
 				}}
 			/>
 		),
-		[lastAssistantId, answeredIds, activeFindMsgId, sideCountByMsg, sending, handleSubmitQuestionAnswer, handleMakeFlashcard, handleQuickSaveCard, handleCopyText, handleRegenerate, sendTurn],
+		[lastAssistantId, answeredIds, activeFindMsgId, sideCountByMsg, sending, handleSubmitQuestionAnswer, handleMakeFlashcard, handleSaveAsNote, handleQuickSaveCard, handleCopyText, handleRegenerate, sendTurn],
 	);
 
 	const chatChars = useMemo(

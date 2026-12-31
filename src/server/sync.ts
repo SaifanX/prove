@@ -16,6 +16,13 @@ import {
 import type { ChatRecord, GraphChain, GraphNode } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 import { stores } from "./stores.ts";
+import {
+	getKnowledgeTombstonesForSync,
+	listDesktopNotes,
+	listDesktopTopics,
+	mergeDesktopKnowledgeFromSync,
+	readDesktopOnboarding,
+} from "./knowledge-store.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 
 const MOBILE_FLASHCARDS_FILE = () => path.join(/* turbopackIgnore: true */ PATHS.data, "mobile-sync-flashcards.json");
@@ -515,6 +522,7 @@ export function exportSyncBundle(sinceIso?: string): SyncBundle {
 	const flashcards = [...cardMap.values()].filter((f) => filterBySince(f.updatedAt));
 
 	const syncedStudy = readSyncedStudyState();
+	const kTombs = getKnowledgeTombstonesForSync();
 	return {
 		version: 1,
 		exportedAt: new Date().toISOString(),
@@ -522,11 +530,16 @@ export function exportSyncBundle(sinceIso?: string): SyncBundle {
 		nodes,
 		chains,
 		flashcards,
+		topics: listDesktopTopics(),
+		notes: listDesktopNotes(),
+		onboardingState: readDesktopOnboarding(),
 		studyEvents: syncedStudy.studyEvents,
 		restDays: syncedStudy.restDays,
 		...(syncedStudy.restDaysUpdatedAt ? { restDaysUpdatedAt: syncedStudy.restDaysUpdatedAt } : {}),
 		deletedChatIds: tombstones.chats,
 		deletedNodeIds: tombstones.nodes,
+		deletedTopicIds: kTombs.topics,
+		deletedNoteIds: kTombs.notes,
 	};
 }
 
@@ -662,6 +675,14 @@ export function mergeSyncBundle(bundle: SyncBundle): SyncMergeResult {
 			restDaysUpdatedAt: bundle.restDaysUpdatedAt ?? curStudy.restDaysUpdatedAt,
 		});
 	}
+
+	mergeDesktopKnowledgeFromSync({
+		topics: bundle.topics,
+		notes: bundle.notes,
+		deletedTopicIds: bundle.deletedTopicIds,
+		deletedNoteIds: bundle.deletedNoteIds,
+		onboardingState: bundle.onboardingState,
+	});
 
 	return {
 		ok: true,

@@ -25,9 +25,13 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import {
 	ArrowUp,
+	BarChart3,
+	BookOpen,
 	Check,
 	Dumbbell,
 	Flame,
+	GraduationCap,
+	Home,
 	Layers,
 	MessageSquare,
 	MoreHorizontal,
@@ -47,6 +51,9 @@ import { DialogProvider, useDialog } from "./src/components/DialogProvider";
 import { LhMark } from "./src/components/LhMark";
 import { ChatScreen } from "./src/screens/ChatScreen";
 import { GraphScreen } from "./src/screens/GraphScreen";
+import { KnowledgeScreen } from "./src/screens/KnowledgeScreen";
+import { LearnScreen } from "./src/screens/LearnScreen";
+import { OnboardingScreen } from "./src/screens/OnboardingScreen";
 import { FlashcardsScreen } from "./src/screens/FlashcardsScreen";
 import { StudyScreen } from "./src/screens/StudyScreen";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
@@ -72,19 +79,21 @@ import {
 	createChat,
 	deleteChat,
 	getChatDraft,
+	getOnboardingState,
 	getRestDays,
 	getStudyActivityDates,
 	listChats,
 	listFlashcards,
 	listGraphNodes,
+	listTopics,
 	renameChat,
 	setChatDraft,
 	subscribeStoreChanges,
 	type StoreChangeArea,
 } from "./src/db/store";
-import type { DesktopSyncConfig, SyncChat, SyncGraphNode } from "./src/types";
+import type { DesktopSyncConfig, SyncChat, SyncGraphNode, SyncOnboardingState, SyncTopic } from "./src/types";
 
-type Tab = "learn" | "graph" | "cards" | "study";
+type Tab = "learn" | "graph" | "learnHub" | "cards" | "study";
 type Route = Tab | "chat" | "settings" | "remote";
 
 function dateKey(d: Date): string {
@@ -106,6 +115,7 @@ function MobileAppShell() {
 	const [mountedTabs, setMountedTabs] = useState<Record<Tab, boolean>>({
 		learn: true,
 		graph: false,
+		learnHub: false,
 		cards: false,
 		study: false,
 	});
@@ -117,7 +127,7 @@ function MobileAppShell() {
 	const [remoteOnline, setRemoteOnline] = useState(false);
 	const [pairModalOpen, setPairModalOpen] = useState(false);
 	const settingsBackRef = useRef<(() => boolean) | null>(null);
-	const TAB_ORDER: Tab[] = ["learn", "graph", "cards", "study"];
+	const TAB_ORDER: Tab[] = ["learn", "graph", "learnHub", "cards"];
 	const swipeRouteRef = useRef<Route>(route);
 	swipeRouteRef.current = route;
 	const swipeX = useRef(new Animated.Value(0)).current;
@@ -125,7 +135,7 @@ function MobileAppShell() {
 		PanResponder.create({
 			onMoveShouldSetPanResponderCapture: (evt, g) => {
 				const r = swipeRouteRef.current;
-				const isPrimary = r === "learn" || r === "cards" || r === "study";
+				const isPrimary = r === "learn" || r === "learnHub" || r === "cards";
 				if (!isPrimary || drawerOpenRef.current) return false;
 				// Yield left-edge swipe right to edgePan for smooth 1:1 drawer pull
 				if (evt.nativeEvent.pageX < 36 && g.dx > 0) return false;
@@ -133,7 +143,7 @@ function MobileAppShell() {
 			},
 			onPanResponderMove: (_, g) => {
 				const r = swipeRouteRef.current;
-				if (r !== "learn" && r !== "cards" && r !== "study") return;
+				if (r !== "learn" && r !== "learnHub" && r !== "cards") return;
 				const idx = TAB_ORDER.indexOf(r);
 				const atLeftEdge = idx === 0 && g.dx > 0;
 				const atRightEdge = idx === TAB_ORDER.length - 1 && g.dx < 0;
@@ -142,7 +152,7 @@ function MobileAppShell() {
 			},
 			onPanResponderRelease: (_, g) => {
 				const r = swipeRouteRef.current;
-				if (r === "learn" || r === "cards" || r === "study") {
+				if (r === "learn" || r === "learnHub" || r === "cards") {
 					const idx = TAB_ORDER.indexOf(r);
 					const goNext = (g.dx < -55 || g.vx < -0.5) && idx < TAB_ORDER.length - 1;
 					const goPrev = (g.dx > 55 || g.vx > 0.5) && idx > 0;
@@ -239,6 +249,8 @@ function MobileAppShell() {
 	}, [route, routeStack]);
 
 	const [chats, setChats] = useState<SyncChat[]>([]);
+	const [topics, setTopics] = useState<SyncTopic[]>([]);
+	const [onboarding, setOnboarding] = useState<SyncOnboardingState | null>(null);
 	const [dueCardsCount, setDueCardsCount] = useState(0);
 	const [nodeCount, setNodeCount] = useState(0);
 	const [streak, setStreak] = useState(0);
@@ -309,18 +321,30 @@ function MobileAppShell() {
 
 	const refreshArea = useCallback(async (area: StoreChangeArea | "all") => {
 		if (area === "all") {
-			const [loadedChats, loadedNodes, loadedCards, dates, restDays] = await Promise.all([
+			const [loadedChats, loadedNodes, loadedCards, dates, restDays, loadedTopics, loadedOb] = await Promise.all([
 				listChats(),
 				listGraphNodes(),
 				listFlashcards(),
 				getStudyActivityDates(),
 				getRestDays(),
+				listTopics(),
+				getOnboardingState(),
 			]);
 			setChats(loadedChats);
+			setTopics(loadedTopics);
+			setOnboarding(loadedOb);
 			setNodeCount(loadedNodes.length);
 			const nowMs = Date.now();
 			setDueCardsCount(loadedCards.filter((c) => Date.parse(c.dueAt) <= nowMs).length);
 			setStreak(computeStreak(dates, restDays));
+			return;
+		}
+		if (area === "knowledge") {
+			setTopics(await listTopics());
+			return;
+		}
+		if (area === "onboarding") {
+			setOnboarding(await getOnboardingState());
 			return;
 		}
 		if (area === "chats") {
@@ -614,14 +638,16 @@ function MobileAppShell() {
 		route === "chat"
 			? activeChat?.title ?? (draftKind === "practice" ? "Practice" : "New Lesson")
 			: route === "graph"
-				? "Graph"
-				: route === "cards"
-					? "Flashcards"
-					: route === "study"
-						? "Study"
-						: route === "settings"
-							? "Settings"
-							: "Prove";
+				? "Knowledge"
+				: route === "learnHub"
+					? "Learn"
+					: route === "cards"
+						? "Review"
+						: route === "study"
+							? "Progress"
+							: route === "settings"
+								? "Settings"
+								: "Prove";
 
 	// 1:1 left-edge swipe-in gesture to open drawer (or back in Settings), plus swipe-left to close drawer
 	// Must stay ABOVE early returns so hook order is always identical.
@@ -711,6 +737,30 @@ function MobileAppShell() {
 		);
 	}
 
+	if (onboarding && !onboarding.completed) {
+		return (
+			<SafeAreaView style={[styles.root, { backgroundColor: theme.background }]} edges={["top", "bottom"]}>
+				<StatusBar style={theme.mode === "dark" ? "light" : "dark"} />
+				<OnboardingScreen
+					initialState={onboarding}
+					onComplete={(action) => {
+						setOnboarding((prev) => (prev ? { ...prev, completed: true } : { completed: true, currentStep: 5, goals: [], updatedAt: new Date().toISOString() }));
+						void refreshAll();
+						if (action === "note" || action === "import") {
+							setRoute("graph");
+							setMountedTabs((p) => ({ ...p, graph: true }));
+						} else if (action === "learn") {
+							setRoute("learnHub");
+							setMountedTabs((p) => ({ ...p, learnHub: true }));
+						} else {
+							setRoute("learn");
+						}
+					}}
+				/>
+			</SafeAreaView>
+		);
+	}
+
 	if (route === "remote" && remoteCfg.deviceToken) {
 		return (
 			<>
@@ -783,9 +833,19 @@ function MobileAppShell() {
 						</Pressable>
 					)}
 					{route === "settings" ? null : (
-						<Pressable onPress={() => pushRoute("settings")} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Settings">
-							<Settings color={theme.textMuted} size={19} />
-						</Pressable>
+						<>
+							<Pressable
+								onPress={() => pushRoute("study")}
+								style={styles.iconBtn}
+								hitSlop={8}
+								accessibilityLabel="Progress"
+							>
+								<BarChart3 color={route === "study" ? theme.text : theme.textMuted} size={19} />
+							</Pressable>
+							<Pressable onPress={() => pushRoute("settings")} style={styles.iconBtn} hitSlop={8} accessibilityLabel="Settings">
+								<Settings color={theme.textMuted} size={19} />
+							</Pressable>
+						</>
 					)}
 				</View>
 			)}
@@ -830,7 +890,28 @@ function MobileAppShell() {
 				)}
 				{mountedTabs.graph && (
 					<View style={[styles.tabLayer, route === "graph" ? styles.tabVisible : styles.tabHidden]}>
-						<GraphScreen />
+						<KnowledgeScreen
+							onStartLearnPrompt={(promptText, mode) => {
+								void openNewSession(mode === "practice" ? "practice" : "teach", promptText);
+							}}
+						/>
+					</View>
+				)}
+				{mountedTabs.learnHub && (
+					<View style={[styles.tabLayer, route === "learnHub" ? styles.tabVisible : styles.tabHidden]}>
+						<LearnScreen
+							chats={chats}
+							topics={topics}
+							onOpenChat={(id) => {
+								setActiveChatId(id);
+								setRoute("chat");
+							}}
+							onStartSession={(mode, promptText, topic) => {
+								const prefix = mode === "explore" ? "[Explore mode] " : "";
+								const topicCtx = topic ? `[Topic: ${topic.name}] ` : "";
+								void openNewSession(mode === "practice" ? "practice" : "teach", `${prefix}${topicCtx}${promptText}`.trim());
+							}}
+						/>
 					</View>
 				)}
 				{mountedTabs.cards && (
@@ -997,10 +1078,10 @@ function MobileAppShell() {
 			{showBottomTabs && (
 				<View style={[styles.tabBar, { backgroundColor: theme.surface, borderTopColor: theme.hairline }]}>
 					{([
-						{ id: "learn", label: "Learn", Icon: MessageSquare },
-						{ id: "graph", label: "Graph", Icon: Waypoints },
-						{ id: "cards", label: dueCardsCount > 0 ? `Cards (${dueCardsCount})` : "Cards", Icon: Layers },
-						{ id: "study", label: "Study", Icon: Flame },
+						{ id: "learn", label: "Home", Icon: Home },
+						{ id: "graph", label: "Knowledge", Icon: BookOpen },
+						{ id: "learnHub", label: "Learn", Icon: GraduationCap },
+						{ id: "cards", label: dueCardsCount > 0 ? `Review (${dueCardsCount})` : "Review", Icon: Layers },
 					] as const).map(({ id, label, Icon }) => {
 						const active = route === id;
 						return (

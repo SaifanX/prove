@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { fetchMutation, fetchQuery } from "convex/nextjs";
 import { convexAuthNextjsAccessToken } from "@/src/lib/convexAuth";
 import { exportSyncBundle, mergeSyncBundle } from "@/src/server";
-import type { SyncBundle } from "@/src/core/sync.ts";
+import type { SyncBundle } from "@/src/core";
 import { api } from "../../../convex/_generated/api.js";
 
 export async function GET() {
@@ -80,8 +80,13 @@ export async function POST() {
 			...(local.studyEvents ? { studyEvents: local.studyEvents } : {}),
 			...(local.restDays ? { restDays: local.restDays } : {}),
 			...(local.restDaysUpdatedAt ? { restDaysUpdatedAt: local.restDaysUpdatedAt } : {}),
+			...(local.topics ? { topics: local.topics } : {}),
+			...(local.notes ? { notes: local.notes } : {}),
+			...(local.onboardingState ? { onboardingState: local.onboardingState } : {}),
 			deletedChatIds: local.deletedChatIds ?? [],
 			deletedNodeIds: local.deletedNodeIds ?? [],
+			deletedTopicIds: local.deletedTopicIds ?? [],
+			deletedNoteIds: local.deletedNoteIds ?? [],
 		};
 
 		const pushRes = await fetchMutation(api.sync.pushBundle, payload, { token });

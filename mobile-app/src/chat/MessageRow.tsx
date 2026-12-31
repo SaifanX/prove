@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Image, LayoutAnimation, Pressable, StyleSheet, Text, View } from "react-native";
-import { Check, ChevronDown, ChevronRight, Copy, FileText, Layers, MessageSquareQuote, RefreshCw } from "lucide-react-native";
+import { BookmarkPlus, Check, ChevronDown, ChevronRight, Copy, FileText, Layers, MessageSquareQuote, RefreshCw } from "lucide-react-native";
 import { sanitizeMessageForDisplay } from "../ai/providers";
 import { MarkdownText } from "../components/MarkdownText";
 import { PlanGraphBlock } from "../components/PlanGraphBlock";
@@ -21,6 +21,7 @@ export const MessageRow = React.memo(function MessageRow({
 	sending,
 	onSubmitAnswer,
 	onMakeFlashcard,
+	onSaveNote,
 	onQuickSaveCard,
 	onOpenSideChat,
 	onCopyText,
@@ -35,6 +36,7 @@ export const MessageRow = React.memo(function MessageRow({
 	sending: boolean;
 	onSubmitAnswer: (messageId: string, summary: string, answerStateJson: string, thinking?: string, confidence?: number) => void;
 	onMakeFlashcard: (item: SyncMessage) => void;
+	onSaveNote?: (item: SyncMessage) => void;
 	onQuickSaveCard: (front: string, back: string) => void;
 	onOpenSideChat: (item: SyncMessage) => void;
 	onCopyText: (text: string) => void;
@@ -243,6 +245,12 @@ export const MessageRow = React.memo(function MessageRow({
 					<Layers color={theme.textMuted} size={12} />
 					<Text style={[styles.actionText, { color: theme.textMuted }]}>Flashcard</Text>
 				</Pressable>
+				{onSaveNote ? (
+					<Pressable onPress={() => onSaveNote(item)} style={[styles.actionBtn, { borderColor: theme.hairline }]} hitSlop={6}>
+						<BookmarkPlus color={theme.textMuted} size={12} />
+						<Text style={[styles.actionText, { color: theme.textMuted }]}>Note</Text>
+					</Pressable>
+				) : null}
 				{isLastAssistant && !sending && (
 					<Pressable onPress={onRegenerate} style={[styles.actionBtn, { borderColor: theme.hairline }]} hitSlop={6}>
 						<RefreshCw color={theme.textMuted} size={12} />

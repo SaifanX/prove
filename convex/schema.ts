@@ -9,6 +9,9 @@ export default defineSchema({
 		chatId: v.string(),
 		title: v.string(),
 		kind: v.union(v.literal("teach"), v.literal("practice")),
+		mode: v.optional(v.union(v.literal("teach"), v.literal("practice"), v.literal("explore"))),
+		topicId: v.optional(v.string()),
+		archived: v.optional(v.boolean()),
 		createdAt: v.string(),
 		updatedAt: v.string(),
 		version: v.optional(v.number()),
@@ -40,6 +43,7 @@ export default defineSchema({
 		nodeId: v.string(),
 		name: v.string(),
 		statement: v.string(),
+		topicId: v.optional(v.string()),
 		sessionId: v.optional(v.string()),
 		createdAt: v.string(),
 		updatedAt: v.optional(v.string()),
@@ -64,6 +68,9 @@ export default defineSchema({
 		userId: v.id("users"),
 		cardId: v.string(),
 		deck: v.string(),
+		topicId: v.optional(v.string()),
+		sourceNoteId: v.optional(v.string()),
+		sourceNodeId: v.optional(v.string()),
 		front: v.string(),
 		back: v.string(),
 		dueAt: v.string(),
@@ -99,4 +106,43 @@ export default defineSchema({
 		processedAt: v.string(),
 	})
 		.index("by_user_opId", ["userId", "opId"]),
+
+	topics: defineTable({
+		userId: v.id("users"),
+		topicId: v.string(),
+		name: v.string(),
+		description: v.optional(v.string()),
+		color: v.optional(v.string()),
+		createdAt: v.string(),
+		updatedAt: v.string(),
+		version: v.optional(v.number()),
+		deleted: v.boolean(),
+	})
+		.index("by_user", ["userId"])
+		.index("by_user_topicId", ["userId", "topicId"]),
+
+	notes: defineTable({
+		userId: v.id("users"),
+		noteId: v.string(),
+		topicId: v.optional(v.string()),
+		title: v.string(),
+		content: v.string(),
+		linkedNodeIds: v.optional(v.array(v.string())),
+		linkedChatIds: v.optional(v.array(v.string())),
+		createdAt: v.string(),
+		updatedAt: v.string(),
+		version: v.optional(v.number()),
+		deleted: v.boolean(),
+	})
+		.index("by_user", ["userId"])
+		.index("by_user_noteId", ["userId", "noteId"]),
+
+	onboardingState: defineTable({
+		userId: v.id("users"),
+		completed: v.boolean(),
+		currentStep: v.number(),
+		goals: v.array(v.string()),
+		firstTopicId: v.optional(v.string()),
+		updatedAt: v.string(),
+	}).index("by_user", ["userId"]),
 });

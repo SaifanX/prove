@@ -43,10 +43,45 @@ export interface SyncMessage {
 	confidence?: number;
 }
 
+export interface SyncTopic {
+	id: string;
+	name: string;
+	description?: string;
+	color?: string;
+	createdAt: string;
+	updatedAt: string;
+	deleted?: boolean;
+	version?: number;
+}
+
+export interface SyncNote {
+	id: string;
+	topicId?: string;
+	title: string;
+	content: string;
+	linkedNodeIds?: string[];
+	linkedChatIds?: string[];
+	createdAt: string;
+	updatedAt: string;
+	deleted?: boolean;
+	version?: number;
+}
+
+export interface SyncOnboardingState {
+	completed: boolean;
+	currentStep: number;
+	goals: string[];
+	firstTopicId?: string;
+	updatedAt: string;
+}
+
 export interface SyncChat {
 	id: string;
 	title: string;
 	kind: "teach" | "practice";
+	mode?: "teach" | "practice" | "explore";
+	topicId?: string;
+	archived?: boolean;
 	createdAt: string;
 	updatedAt: string;
 	version?: number;
@@ -57,6 +92,7 @@ export interface SyncGraphNode {
 	id: string;
 	name: string;
 	statement: string;
+	topicId?: string;
 	sessionId?: string;
 	createdAt: string;
 	updatedAt?: string;
@@ -75,6 +111,9 @@ export interface SyncGraphChain {
 export interface SyncFlashcard {
 	id: string;
 	deck: string;
+	topicId?: string;
+	sourceNoteId?: string;
+	sourceNodeId?: string;
 	front: string;
 	back: string;
 	dueAt: string;
@@ -107,9 +146,24 @@ export interface SyncBundle {
 	studyEvents?: SyncStudyEvent[];
 	restDays?: string[];
 	restDaysUpdatedAt?: string;
+	topics?: SyncTopic[];
+	notes?: SyncNote[];
+	onboardingState?: SyncOnboardingState;
+	deletedTopicIds?: string[];
+	deletedNoteIds?: string[];
 }
 
-export type SyncEntityKind = "chat" | "message" | "node" | "chain" | "flashcard" | "study_event" | "study_prefs";
+export type SyncEntityKind =
+	| "chat"
+	| "message"
+	| "node"
+	| "chain"
+	| "flashcard"
+	| "study_event"
+	| "study_prefs"
+	| "topic"
+	| "note"
+	| "onboarding";
 
 export interface SyncOutboxOp {
 	opId: string;

@@ -11,11 +11,14 @@ import type {
 	SyncGraphChain,
 	SyncGraphNode,
 	SyncMessage,
+	SyncNote,
+	SyncOnboardingState,
 	SyncOutboxOp,
 	SyncStudyEvent,
+	SyncTopic,
 } from "../types";
 
-export type StoreChangeArea = "chats" | "messages" | "graph" | "flashcards" | "study" | "sync";
+export type StoreChangeArea = "chats" | "messages" | "graph" | "flashcards" | "study" | "sync" | "knowledge" | "onboarding";
 type StoreChangeListener = (area: StoreChangeArea) => void;
 const storeListeners = new Set<StoreChangeListener>();
 
@@ -159,6 +162,29 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 				base_json TEXT NOT NULL,
 				created_at TEXT NOT NULL
 			);
+			CREATE TABLE IF NOT EXISTS topics (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				description TEXT,
+				color TEXT,
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				deleted INTEGER DEFAULT 0,
+				version INTEGER DEFAULT 1
+			);
+			CREATE TABLE IF NOT EXISTS notes (
+				id TEXT PRIMARY KEY,
+				topic_id TEXT,
+				title TEXT NOT NULL,
+				content TEXT NOT NULL,
+				linked_node_ids_json TEXT,
+				linked_chat_ids_json TEXT,
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				deleted INTEGER DEFAULT 0,
+				version INTEGER DEFAULT 1
+			);
+			CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(deleted, updated_at DESC);
 		`);
 		// Safe column migrations for existing installs
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN thinking TEXT"); } catch { /* exists */ }
@@ -174,6 +200,13 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 		try { await db.execAsync("ALTER TABLE flashcards ADD COLUMN version INTEGER DEFAULT 1"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE study_events ADD COLUMN date_key TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE study_events ADD COLUMN minutes INTEGER DEFAULT 0"); } catch { /* exists */ }
+		try { await db.execAsync("ALTER TABLE chats ADD COLUMN mode TEXT"); } catch { /* exists */ }
+		try { await db.execAsync("ALTER TABLE chats ADD COLUMN topic_id TEXT"); } catch { /* exists */ }
+		try { await db.execAsync("ALTER TABLE chats ADD COLUMN archived INTEGER DEFAULT 0"); } catch { /* exists */ }
+		try { await db.execAsync("ALTER TABLE graph_nodes ADD COLUMN topic_id TEXT"); } catch { /* exists */ }
+		try { await db.execAsync("ALTER TABLE flashcards ADD COLUMN topic_id TEXT"); } catch { /* exists */ }
+		try { await db.execAsync("ALTER TABLE flashcards ADD COLUMN source_note_id TEXT"); } catch { /* exists */ }
+		try { await db.execAsync("ALTER TABLE flashcards ADD COLUMN source_node_id TEXT"); } catch { /* exists */ }
 		try {
 			await db.execAsync(`
 				CREATE INDEX IF NOT EXISTS idx_chats_pinned_updated ON chats(pinned DESC, updated_at DESC);
@@ -1081,8 +1114,13 @@ export async function exportLocalBundle(): Promise<SyncBundle> {
 		nodes,
 		chains,
 		flashcards,
+		topics: await listTopics(),
+		notes: await listNotes(),
+		onboardingState: await getOnboardingState(),
 		deletedChatIds: tombstones.filter((t) => t.kind === "chat").map((t) => t.id),
 		deletedNodeIds: tombstones.filter((t) => t.kind === "node").map((t) => t.id),
+		deletedTopicIds: tombstones.filter((t) => t.kind === "topic").map((t) => t.id),
+		deletedNoteIds: tombstones.filter((t) => t.kind === "note").map((t) => t.id),
 		studyEvents,
 		restDays: restDaysRaw,
 		restDaysUpdatedAt: restDaysUpdatedAt ?? undefined,
@@ -1400,12 +1438,298 @@ export async function mergeRemoteBundle(bundle: SyncBundle): Promise<{ chats: nu
 				await db.runAsync("INSERT OR REPLACE INTO study_meta (key, value) VALUES ('rest_days_updated_at', ?)", [bundle.restDaysUpdatedAt]);
 			}
 		}
+
+		// Merge Topics
+		const deletedTopics = new Set([
+			...(bundle.deletedTopicIds ?? []),
+			...localTombs.filter((t) => t.kind === "topic").map((t) => t.id),
+		]);
+		for (const tid of bundle.deletedTopicIds ?? []) {
+			await db.runAsync("UPDATE topics SET deleted = 1 WHERE id = ?", [tid]);
+			await db.runAsync("INSERT OR IGNORE INTO deleted_tombstones (kind, id, deleted_at) VALUES ('topic', ?, ?)", [tid, now]);
+		}
+		for (const topic of bundle.topics ?? []) {
+			if (deletedTopics.has(topic.id) || topic.deleted) continue;
+			const existing = await db.getFirstAsync<{ id: string; name: string; description: string | null; color: string | null; created_at: string; updated_at: string; version: number | null }>(
+				"SELECT id, name, description, color, created_at, updated_at, version FROM topics WHERE id = ? AND deleted = 0",
+				[topic.id],
+			);
+			if (!existing) {
+				await db.runAsync(
+					"INSERT OR REPLACE INTO topics (id, name, description, color, created_at, updated_at, deleted, version) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+					[topic.id, topic.name, topic.description ?? null, topic.color ?? null, topic.createdAt, topic.updatedAt, topic.version ?? 1],
+				);
+			} else if (Date.parse(topic.updatedAt) >= Date.parse(existing.updated_at)) {
+				await db.runAsync(
+					"UPDATE topics SET name = ?, description = ?, color = ?, updated_at = ?, version = ? WHERE id = ?",
+					[topic.name, topic.description ?? null, topic.color ?? null, topic.updatedAt, Math.max(existing.version ?? 1, topic.version ?? 1), topic.id],
+				);
+			}
+		}
+
+		// Merge Notes with 3-way conflict detection
+		const deletedNotes = new Set([
+			...(bundle.deletedNoteIds ?? []),
+			...localTombs.filter((t) => t.kind === "note").map((t) => t.id),
+		]);
+		for (const nid of bundle.deletedNoteIds ?? []) {
+			await db.runAsync("UPDATE notes SET deleted = 1 WHERE id = ?", [nid]);
+			await db.runAsync("INSERT OR IGNORE INTO deleted_tombstones (kind, id, deleted_at) VALUES ('note', ?, ?)", [nid, now]);
+		}
+		for (const note of bundle.notes ?? []) {
+			if (deletedNotes.has(note.id) || note.deleted) continue;
+			const existing = await db.getFirstAsync<{ id: string; topic_id: string | null; title: string; content: string; linked_node_ids_json: string | null; linked_chat_ids_json: string | null; created_at: string; updated_at: string; version: number | null }>(
+				"SELECT id, topic_id, title, content, linked_node_ids_json, linked_chat_ids_json, created_at, updated_at, version FROM notes WHERE id = ? AND deleted = 0",
+				[note.id],
+			);
+			if (!existing) {
+				await db.runAsync(
+					"INSERT OR REPLACE INTO notes (id, topic_id, title, content, linked_node_ids_json, linked_chat_ids_json, created_at, updated_at, deleted, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+					[
+						note.id,
+						note.topicId ?? null,
+						note.title,
+						note.content,
+						note.linkedNodeIds ? JSON.stringify(note.linkedNodeIds) : null,
+						note.linkedChatIds ? JSON.stringify(note.linkedChatIds) : null,
+						note.createdAt,
+						note.updatedAt,
+						note.version ?? 1,
+					],
+				);
+			} else {
+				const baseRaw = baselines.get(`note:${note.id}`);
+				const baseObj = baseRaw ? (JSON.parse(baseRaw) as SyncNote) : null;
+				const localObj: SyncNote = {
+					id: existing.id,
+					topicId: existing.topic_id ?? undefined,
+					title: existing.title,
+					content: existing.content,
+					createdAt: existing.created_at,
+					updatedAt: existing.updated_at,
+					version: existing.version ?? 1,
+				};
+				const hasPending = pendingSet.has(`note:${note.id}`);
+				const merge = threeWayMergeFields(
+					baseObj ? { title: baseObj.title, content: baseObj.content } : null,
+					{ title: localObj.title, content: localObj.content },
+					{ title: note.title, content: note.content },
+					["title", "content"],
+					!hasPending,
+				);
+				if (merge.kind === "conflict") {
+					await db.runAsync(
+						`INSERT OR REPLACE INTO sync_conflicts (id, entity_kind, entity_id, title, conflict_fields_json, local_json, remote_json, base_json, created_at)
+						VALUES (?, 'note', ?, ?, ?, ?, ?, ?, ?)`,
+						[
+							`conf_note_${note.id}`,
+							note.id,
+							localObj.title.slice(0, 60),
+							JSON.stringify(merge.conflictFields),
+							JSON.stringify(localObj),
+							JSON.stringify(note),
+							baseRaw ?? "{}",
+							now,
+						],
+					);
+					conflictsCount += 1;
+				} else if (merge.merged.title !== localObj.title || merge.merged.content !== localObj.content) {
+					await db.runAsync(
+						"UPDATE notes SET topic_id = ?, title = ?, content = ?, linked_node_ids_json = ?, linked_chat_ids_json = ?, updated_at = ?, version = ? WHERE id = ?",
+						[
+							note.topicId ?? existing.topic_id,
+							merge.merged.title,
+							merge.merged.content,
+							note.linkedNodeIds ? JSON.stringify(note.linkedNodeIds) : existing.linked_node_ids_json,
+							note.linkedChatIds ? JSON.stringify(note.linkedChatIds) : existing.linked_chat_ids_json,
+							note.updatedAt,
+							Math.max(existing.version ?? 1, note.version ?? 1),
+							note.id,
+						],
+					);
+				}
+			}
+		}
+
+		// Merge Onboarding state monotonically
+		if (bundle.onboardingState) {
+			const localObRow = await db.getFirstAsync<{ value: string }>("SELECT value FROM study_meta WHERE key = 'onboarding_state'");
+			let localOb: SyncOnboardingState = { completed: false, currentStep: 0, goals: [], updatedAt: new Date(0).toISOString() };
+			if (localObRow?.value) {
+				try { localOb = JSON.parse(localObRow.value) as SyncOnboardingState; } catch { /* ignore */ }
+			}
+			const incomingTs = Date.parse(bundle.onboardingState.updatedAt) || 0;
+			const localTs = Date.parse(localOb.updatedAt) || 0;
+			const mergedOb: SyncOnboardingState = {
+				completed: localOb.completed || bundle.onboardingState.completed,
+				currentStep: incomingTs >= localTs ? bundle.onboardingState.currentStep : localOb.currentStep,
+				goals: incomingTs >= localTs ? bundle.onboardingState.goals : localOb.goals,
+				firstTopicId: bundle.onboardingState.firstTopicId ?? localOb.firstTopicId,
+				updatedAt: incomingTs >= localTs ? bundle.onboardingState.updatedAt : localOb.updatedAt,
+			};
+			await db.runAsync("INSERT OR REPLACE INTO study_meta (key, value) VALUES ('onboarding_state', ?)", [JSON.stringify(mergedOb)]);
+		}
 	});
 
 	emitStoreChange("chats");
 	emitStoreChange("graph");
 	emitStoreChange("flashcards");
 	emitStoreChange("study");
+	emitStoreChange("knowledge");
+	emitStoreChange("onboarding");
 	emitStoreChange("sync");
 	return { chats: chatsCount, nodes: nodesCount, cards: cardsCount, conflicts: conflictsCount };
+}
+
+export async function listTopics(): Promise<SyncTopic[]> {
+	const db = await getDb();
+	const rows = await db.getAllAsync<{ id: string; name: string; description: string | null; color: string | null; created_at: string; updated_at: string; version: number | null }>(
+		"SELECT id, name, description, color, created_at, updated_at, version FROM topics WHERE deleted = 0 ORDER BY name ASC",
+	);
+	return rows.map((r) => ({
+		id: r.id,
+		name: r.name,
+		description: r.description ?? undefined,
+		color: r.color ?? undefined,
+		createdAt: r.created_at,
+		updatedAt: r.updated_at,
+		version: r.version ?? 1,
+	}));
+}
+
+export async function upsertTopic(input: { id?: string; name: string; description?: string; color?: string }): Promise<SyncTopic> {
+	const db = await getDb();
+	const now = new Date().toISOString();
+	const id = input.id?.trim() || makeId("topic");
+	const existing = await db.getFirstAsync<{ created_at: string; version: number | null }>(
+		"SELECT created_at, version FROM topics WHERE id = ?",
+		[id],
+	);
+	const nextVer = (existing?.version ?? 0) + 1;
+	const topic: SyncTopic = {
+		id,
+		name: input.name.trim(),
+		description: input.description?.trim() || undefined,
+		color: input.color?.trim() || undefined,
+		createdAt: existing?.created_at ?? now,
+		updatedAt: now,
+		version: nextVer,
+	};
+	await db.runAsync(
+		"INSERT OR REPLACE INTO topics (id, name, description, color, created_at, updated_at, deleted, version) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+		[topic.id, topic.name, topic.description ?? null, topic.color ?? null, topic.createdAt, topic.updatedAt, nextVer],
+	);
+	await enqueueOutboxOp(db, "topic", topic.id, "upsert", nextVer - 1, topic);
+	emitStoreChange("knowledge");
+	return topic;
+}
+
+export async function deleteTopic(id: string): Promise<void> {
+	const db = await getDb();
+	const now = new Date().toISOString();
+	await db.runAsync("UPDATE topics SET deleted = 1, updated_at = ? WHERE id = ?", [now, id]);
+	await db.runAsync("INSERT OR REPLACE INTO deleted_tombstones (kind, id, deleted_at) VALUES ('topic', ?, ?)", [id, now]);
+	await enqueueOutboxOp(db, "topic", id, "delete", 1, { id });
+	emitStoreChange("knowledge");
+}
+
+export async function listNotes(): Promise<SyncNote[]> {
+	const db = await getDb();
+	const rows = await db.getAllAsync<{ id: string; topic_id: string | null; title: string; content: string; linked_node_ids_json: string | null; linked_chat_ids_json: string | null; created_at: string; updated_at: string; version: number | null }>(
+		"SELECT id, topic_id, title, content, linked_node_ids_json, linked_chat_ids_json, created_at, updated_at, version FROM notes WHERE deleted = 0 ORDER BY updated_at DESC",
+	);
+	return rows.map((r) => ({
+		id: r.id,
+		topicId: r.topic_id ?? undefined,
+		title: r.title,
+		content: r.content,
+		linkedNodeIds: r.linked_node_ids_json ? (JSON.parse(r.linked_node_ids_json) as string[]) : undefined,
+		linkedChatIds: r.linked_chat_ids_json ? (JSON.parse(r.linked_chat_ids_json) as string[]) : undefined,
+		createdAt: r.created_at,
+		updatedAt: r.updated_at,
+		version: r.version ?? 1,
+	}));
+}
+
+export async function upsertNote(input: { id?: string; topicId?: string; title: string; content: string; linkedNodeIds?: string[]; linkedChatIds?: string[] }): Promise<SyncNote> {
+	const db = await getDb();
+	const now = new Date().toISOString();
+	const id = input.id?.trim() || makeId("note");
+	const existing = await db.getFirstAsync<{ created_at: string; version: number | null }>(
+		"SELECT created_at, version FROM notes WHERE id = ?",
+		[id],
+	);
+	const nextVer = (existing?.version ?? 0) + 1;
+	const note: SyncNote = {
+		id,
+		topicId: input.topicId?.trim() || undefined,
+		title: input.title.trim() || "Untitled Note",
+		content: input.content,
+		linkedNodeIds: input.linkedNodeIds?.length ? [...new Set(input.linkedNodeIds)] : undefined,
+		linkedChatIds: input.linkedChatIds?.length ? [...new Set(input.linkedChatIds)] : undefined,
+		createdAt: existing?.created_at ?? now,
+		updatedAt: now,
+		version: nextVer,
+	};
+	await db.runAsync(
+		"INSERT OR REPLACE INTO notes (id, topic_id, title, content, linked_node_ids_json, linked_chat_ids_json, created_at, updated_at, deleted, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+		[
+			note.id,
+			note.topicId ?? null,
+			note.title,
+			note.content,
+			note.linkedNodeIds ? JSON.stringify(note.linkedNodeIds) : null,
+			note.linkedChatIds ? JSON.stringify(note.linkedChatIds) : null,
+			note.createdAt,
+			note.updatedAt,
+			nextVer,
+		],
+	);
+	await enqueueOutboxOp(db, "note", note.id, "upsert", nextVer - 1, note);
+	emitStoreChange("knowledge");
+	return note;
+}
+
+export async function deleteNote(id: string): Promise<void> {
+	const db = await getDb();
+	const now = new Date().toISOString();
+	await db.runAsync("UPDATE notes SET deleted = 1, updated_at = ? WHERE id = ?", [now, id]);
+	await db.runAsync("INSERT OR REPLACE INTO deleted_tombstones (kind, id, deleted_at) VALUES ('note', ?, ?)", [id, now]);
+	await enqueueOutboxOp(db, "note", id, "delete", 1, { id });
+	emitStoreChange("knowledge");
+}
+
+export async function getOnboardingState(): Promise<SyncOnboardingState> {
+	const raw = await getMeta("onboarding_state");
+	if (raw) {
+		try {
+			const parsed = JSON.parse(raw) as Partial<SyncOnboardingState>;
+			return {
+				completed: Boolean(parsed.completed),
+				currentStep: typeof parsed.currentStep === "number" ? parsed.currentStep : 0,
+				goals: Array.isArray(parsed.goals) ? parsed.goals.filter((g): g is string => typeof g === "string") : [],
+				firstTopicId: typeof parsed.firstTopicId === "string" ? parsed.firstTopicId : undefined,
+				updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date(0).toISOString(),
+			};
+		} catch {
+			// fallback
+		}
+	}
+	return { completed: false, currentStep: 0, goals: [], updatedAt: new Date(0).toISOString() };
+}
+
+export async function saveOnboardingState(patch: Partial<SyncOnboardingState>): Promise<SyncOnboardingState> {
+	const cur = await getOnboardingState();
+	const next: SyncOnboardingState = {
+		completed: patch.completed !== undefined ? patch.completed : cur.completed,
+		currentStep: patch.currentStep !== undefined ? patch.currentStep : cur.currentStep,
+		goals: patch.goals !== undefined ? patch.goals : cur.goals,
+		firstTopicId: patch.firstTopicId !== undefined ? patch.firstTopicId : cur.firstTopicId,
+		updatedAt: patch.updatedAt ?? new Date().toISOString(),
+	};
+	await setMeta("onboarding_state", JSON.stringify(next));
+	const db = await getDb();
+	await enqueueOutboxOp(db, "onboarding", "singleton", "upsert", 0, next);
+	emitStoreChange("onboarding");
+	return next;
 }
