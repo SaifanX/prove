@@ -82,7 +82,7 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 		if (rating === 1) haptic.warning();
 		else if (rating === 4) haptic.success();
 		else haptic.tap();
-		await saveFlashcard(reviewFlashcard(current, rating));
+		await saveFlashcard(reviewFlashcard(current, rating), { logReview: true });
 		scheduleCloudSync();
 		drag.setValue({ x: 0, y: 0 });
 		setSwipeHint(null);
@@ -184,6 +184,7 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 		if (!ok) return;
 		await deleteFlashcard(card.id);
 		await refresh();
+		scheduleCloudSync();
 		dialog.toast("Card deleted");
 	};
 

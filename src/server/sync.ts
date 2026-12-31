@@ -445,6 +445,7 @@ function toSyncNode(node: GraphNode): SyncGraphNode {
 		statement: node.statement,
 		sessionId: node.provenance[0]?.chatId,
 		createdAt: node.createdAt,
+		updatedAt: node.createdAt,
 	};
 }
 
@@ -563,19 +564,28 @@ export function mergeSyncBundle(bundle: SyncBundle): SyncMergeResult {
 	if (idMapChanged) writeChatIdMap(chatIdMap);
 
 	const deletedNodeSet = new Set([...readTombstones().nodes, ...(bundle.deletedNodeIds ?? [])]);
-	const existingNodes = new Set(stores.graphStore.readNodes().map((n) => n.id));
+	const existingNodeMap = new Map<string, GraphNode>();
+	for (const n of stores.graphStore.readNodes()) existingNodeMap.set(n.id, n);
 	let nodesMerged = 0;
 	for (const node of bundle.nodes) {
-		if (node.deleted || deletedNodeSet.has(node.id) || existingNodes.has(node.id)) continue;
-		stores.graphStore.appendNode({
+		if (node.deleted || deletedNodeSet.has(node.id)) continue;
+		const existing = existingNodeMap.get(node.id);
+		const incomingTs = Date.parse(node.updatedAt || node.createdAt) || 0;
+		const localTs = existing ? Date.parse(existing.createdAt) || 0 : 0;
+		const changed =
+			!existing ||
+			(incomingTs > localTs && (existing.name !== node.name || existing.statement !== node.statement));
+		if (!changed) continue;
+		const updatedRecord: GraphNode = {
 			id: node.id,
 			name: node.name,
 			statement: node.statement,
-			aliases: [],
-			provenance: [{ chatId: node.sessionId ?? "mobile", messageId: "mobile-sync" }],
-			createdAt: node.createdAt,
-		});
-		existingNodes.add(node.id);
+			aliases: existing?.aliases ?? [],
+			provenance: existing?.provenance ?? [{ chatId: node.sessionId ?? "mobile", messageId: "mobile-sync" }],
+			createdAt: node.updatedAt || node.createdAt,
+		};
+		stores.graphStore.appendNode(updatedRecord);
+		existingNodeMap.set(node.id, updatedRecord);
 		nodesMerged += 1;
 	}
 

@@ -47,6 +47,7 @@ export async function POST() {
 				statement: n.statement,
 				...(n.sessionId !== undefined ? { sessionId: n.sessionId } : {}),
 				createdAt: n.createdAt,
+				...(n.updatedAt !== undefined ? { updatedAt: n.updatedAt } : {}),
 				...(n.deleted !== undefined ? { deleted: n.deleted } : {}),
 			})),
 			chains: local.chains.map((ch) => ({

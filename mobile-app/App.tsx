@@ -57,13 +57,16 @@ import { pingRemoteDesktop } from "./src/lib/sync";
 import {
 	convexSignOut,
 	convexSyncBundle,
+	getCloudSyncStatus,
 	isOfflineGuest,
 	loadConvexSession,
 	setOfflineGuest,
+	subscribeCloudSyncStatus,
+	type CloudSyncSnapshot,
 	type ConvexSession,
 } from "./src/lib/convex-auth";
+import { startChatRun } from "./src/ai/generationManager";
 import {
-	addMessage,
 	createChat,
 	deleteChat,
 	getChatDraft,
@@ -90,6 +93,8 @@ function MobileAppShell() {
 
 	const [authReady, setAuthReady] = useState(false);
 	const [session, setSession] = useState<ConvexSession | null>(null);
+	const [cloudSync, setCloudSync] = useState<CloudSyncSnapshot>(() => getCloudSyncStatus());
+	useEffect(() => subscribeCloudSyncStatus(setCloudSync), []);
 	const [offlineMode, setOfflineMode] = useState(false);
 	const [authModalVisible, setAuthModalVisible] = useState(false);
 
@@ -375,8 +380,6 @@ function MobileAppShell() {
 			return;
 		}
 		const created = await createChat(clean.slice(0, 42), kind);
-		await addMessage(created.id, { role: "user", text: clean });
-		await refreshAll();
 		if (homePromptTimerRef.current) {
 			clearTimeout(homePromptTimerRef.current);
 			homePromptTimerRef.current = null;
@@ -385,6 +388,21 @@ function MobileAppShell() {
 		void setChatDraft("__home__", "");
 		setActiveChatId(created.id);
 		pushRoute("chat");
+		// Start AI turn immediately at app level (saves 1 user message + keeps generating if user navigates away)
+		void startChatRun({
+			chatId: created.id,
+			kind,
+			userText: clean,
+			persistUserMessage: true,
+			onUserSaved: () => void refreshAll(),
+			onDataChanged: (added) => {
+				if (added.length > 0) {
+					dialog.toast(`+${added.length} added to Knowledge Graph`, "success");
+				}
+				void refreshAll();
+			},
+			onToast: (m, tone) => dialog.toast(m, tone),
+		});
 	};
 
 	const startPracticeFlow = async () => {
@@ -1058,6 +1076,41 @@ function MobileAppShell() {
 									})
 								)}
 							</ScrollView>
+							{session && (
+								<Pressable
+									onPress={() => {
+										void convexSyncBundle()
+											.then(() => refreshAll())
+											.catch((err) => dialog.toast(err instanceof Error ? err.message : "Sync failed", "error"));
+									}}
+									style={[styles.drawerSyncBar, { borderTopColor: theme.hairline }]}
+								>
+									<View
+										style={[
+											styles.drawerSyncDot,
+											{
+												backgroundColor:
+													cloudSync.state === "failed"
+														? theme.error
+														: cloudSync.state === "pending" || cloudSync.state === "syncing"
+															? theme.warning
+															: theme.success,
+											},
+										]}
+									/>
+									<Text style={{ fontSize: 11, color: theme.textMuted, flex: 1 }} numberOfLines={1}>
+										{cloudSync.state === "syncing"
+											? "Cloud sync · Syncing…"
+											: cloudSync.state === "pending"
+												? "Cloud sync · Pending changes"
+												: cloudSync.state === "failed"
+													? "Cloud sync · Failed (tap to retry)"
+													: cloudSync.lastSyncedAt
+														? `Cloud synced · ${new Date(cloudSync.lastSyncedAt).toLocaleTimeString()}`
+														: "Cloud sync ready"}
+									</Text>
+								</Pressable>
+							)}
 						</SafeAreaView>
 					</Animated.View>
 				</View>
@@ -1112,6 +1165,8 @@ const styles = StyleSheet.create({
 	searchInput: { flex: 1, fontSize: 13, paddingVertical: 0 },
 	sessionRow: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 10 },
 	sessionTitle: { flex: 1, fontSize: 13 },
+	drawerSyncBar: { flexDirection: "row", alignItems: "center", gap: 8, borderTopWidth: 1, paddingHorizontal: 14, paddingVertical: 11 },
+	drawerSyncDot: { width: 7, height: 7, borderRadius: 99 },
 	pickerOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.68)", justifyContent: "center", padding: 18 },
 	pickerCard: { maxHeight: "82%", borderRadius: 14, borderWidth: 1, padding: 16, gap: 12 },
 	pickerHeader: { flexDirection: "row", alignItems: "center", gap: 10 },

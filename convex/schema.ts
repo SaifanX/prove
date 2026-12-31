@@ -40,6 +40,7 @@ export default defineSchema({
 		statement: v.string(),
 		sessionId: v.optional(v.string()),
 		createdAt: v.string(),
+		updatedAt: v.optional(v.string()),
 		deleted: v.boolean(),
 	})
 		.index("by_user", ["userId"])

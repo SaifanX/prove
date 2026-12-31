@@ -61,7 +61,6 @@ import {
 	X,
 } from "lucide-react-native";
 import {
-	addMessage,
 	createChat,
 	deleteChat,
 	getChatDraft,
@@ -77,16 +76,21 @@ import {
 	setChatDraft,
 	setQuestionDraft,
 	togglePinChat,
-	upsertGraphNode,
 } from "../db/store";
 import {
-	callAiProvider,
 	estimateChatCost,
 	getActiveModelLabel,
 	getModelSpecs,
 	sanitizeMessageForDisplay,
 } from "../ai/providers";
-import { buildToolContext } from "../ai/tools";
+import {
+	abortChatRun,
+	clearChatRunError,
+	getChatRunState,
+	startChatRun,
+	subscribeChatRun,
+	type ChatRunState,
+} from "../ai/generationManager";
 import {
 	matchMobileSlashCommands,
 	type MobileSlashCommand,
@@ -1105,10 +1109,13 @@ export function ChatScreen({
 	const dialog = useDialog();
 	const [chat, setChat] = useState<(SyncChat & { pinned?: boolean }) | null>(null);
 	const [input, setInput] = useState("");
-	const [sending, setSending] = useState(false);
-	const [streamingText, setStreamingText] = useState("");
-	const [streamingThinking, setStreamingThinking] = useState("");
-	const [liveSteps, setLiveSteps] = useState<AgentStepItem[]>([]);
+	const [runState, setRunState] = useState<ChatRunState>(() => getChatRunState(chatId ?? "__draft__"));
+	const sending = runState.sending;
+	const streamingText = runState.streamingText;
+	const streamingThinking = runState.streamingThinking;
+	const liveSteps = runState.liveSteps;
+	const lastError = runState.lastError;
+	const lastToolNote = runState.lastToolNote;
 	const [showLiveThinking, setShowLiveThinking] = useState(true);
 	const [image, setImage] = useState<{ uri: string; base64: string; mime: string } | null>(null);
 	const [pdf, setPdf] = useState<{ name: string; base64: string } | null>(null);
@@ -1127,8 +1134,6 @@ export function ChatScreen({
 	const [findOpen, setFindOpen] = useState(false);
 	const [findQuery, setFindQuery] = useState("");
 	const [findCursor, setFindCursor] = useState(0);
-	const [lastError, setLastError] = useState<{ message: string; retryText: string } | null>(null);
-	const [lastToolNote, setLastToolNote] = useState<string | null>(null);
 	const [showScrollDown, setShowScrollDown] = useState(false);
 	const [draftResumed, setDraftResumed] = useState(false);
 	const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
@@ -1145,7 +1150,24 @@ export function ChatScreen({
 	const viewportHeightRef = useRef(0);
 	const contentHeightRef = useRef(0);
 	const scrollSnapTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const abortSignalRef = useRef<{ aborted: boolean; onAbort?: () => void } | null>(null);
+
+	// Subscribe to app-level generation state so runs started on Home or surviving tab switches stay synced
+	const wasSendingRef = useRef(false);
+	useEffect(() => {
+		const targetId = chatId ?? "__draft__";
+		return subscribeChatRun(targetId, (next) => {
+			const finished = wasSendingRef.current && !next.sending;
+			wasSendingRef.current = next.sending;
+			setRunState(next);
+			if (finished && chatId) {
+				void Promise.all([getChatWithMessages(chatId), listGraphNodes()]).then(([loadedChat, allNodes]) => {
+					if (loadedChat) setChat(loadedChat);
+					setSessionNodes(allNodes.filter((n) => n.sessionId === chatId));
+					onTitleChange?.();
+				});
+			}
+		});
+	}, [chatId, onTitleChange]);
 
 	const scrollToBottom = useCallback((animated = true) => {
 		isNearBottomRef.current = true;
@@ -1423,139 +1445,67 @@ export function ChatScreen({
 	}, [dialog]);
 
 	const handleStop = () => {
-		if (abortSignalRef.current) {
-			abortSignalRef.current.aborted = true;
-			abortSignalRef.current.onAbort?.();
-			abortSignalRef.current = null;
-		}
-		setSending(false);
-		setStreamingText("");
+		if (!chat) return;
+		abortChatRun(chat.id);
 	};
 
-	const sendTurn = useCallback(async (textToSend: string, thinking?: string, confidence?: number) => {
+	const sendTurn = useCallback(async (
+		textToSend: string,
+		thinking?: string,
+		confidence?: number,
+		opts?: { persistUserMessage?: boolean; replaceAssistantId?: string },
+	) => {
 		if (!chat || sending) return;
-		setSending(true);
-		setStreamingText("");
-		setStreamingThinking("");
-		setLiveSteps([]);
-		setLastError(null);
 		isNearBottomRef.current = true;
 		const attached = image;
 		const attachedPdf = pdf;
 		setImage(null);
 		setPdf(null);
 
-		const signal: { aborted: boolean; onAbort?: () => void } = { aborted: false };
-		abortSignalRef.current = signal;
+		let active = chat;
+		if (active.id === "__draft__") {
+			const initialTitle = textToSend
+				? textToSend.slice(0, 42).trim()
+				: (active.kind === "practice" ? "Practice Session" : "New Lesson");
+			active = await createChat(initialTitle, active.kind);
+			void setChatDraft("__draft__", "");
+			setChat(active);
+			onCreated?.(active.id);
+			onTitleChange?.();
+		}
+		void setChatDraft(active.id, "");
 
-		try {
-			let active = chat;
-			if (active.id === "__draft__") {
-				const initialTitle = textToSend ? textToSend.slice(0, 42).trim() : (active.kind === "practice" ? "Practice Session" : "New Lesson");
-				active = await createChat(initialTitle, active.kind);
-				void setChatDraft("__draft__", "");
-				onCreated?.(active.id);
+		const targetChatId = active.id;
+		const result = await startChatRun({
+			chatId: targetChatId,
+			kind: active.kind,
+			userText: textToSend,
+			thinking,
+			confidence,
+			imageBase64: attached?.base64,
+			imageMime: attached?.mime,
+			pdfBase64: attachedPdf?.base64,
+			pdfName: attachedPdf?.name,
+			persistUserMessage: opts?.persistUserMessage !== false,
+			replaceAssistantId: opts?.replaceAssistantId,
+			onUserSaved: (updatedChat) => {
+				setChat(updatedChat);
 				onTitleChange?.();
-			}
-			void setChatDraft(active.id, "");
-
-			const userMsg = await addMessage(active.id, {
-				role: "user",
-				text: textToSend || (attachedPdf ? `[PDF: ${attachedPdf.name}]` : "[Attached image]"),
-				thinking,
-				confidence,
-			});
-			const nextMessages = [...active.messages, userMsg];
-			let nextTitle = active.title;
-			if (active.messages.length === 0 && (active.title === "New Lesson" || active.title === "Practice Session") && textToSend) {
-				nextTitle = textToSend.slice(0, 42).trim();
-				await renameChat(active.id, nextTitle);
-				onTitleChange?.();
-			}
-			setChat({ ...active, title: nextTitle, messages: nextMessages });
-
-			setLiveSteps([{ label: "Gathering study context", detail: "Clock, telemetry & memory", status: "active" }]);
-			const cfg = await loadProviderConfig();
-			const promptWithReasoning = thinking
-				? `${textToSend}\nThinking: ${thinking}${typeof confidence === "number" ? ` (Confidence: ${confidence}%)` : ""}`
-				: textToSend || (attachedPdf ? `Summarize and help me understand ${attachedPdf.name}.` : "Help me understand this image.");
-
-			const { context: toolContext, trace } = await buildToolContext(cfg, promptWithReasoning, active.id);
-			const steps: AgentStepItem[] = [];
-			if (trace.activeSkill) steps.push({ label: "Teaching skill", detail: trace.activeSkill, status: "done" });
-			steps.push({ label: "Internal telemetry", detail: "Clock, streak & flashcards", status: "done" });
-			if (trace.usedSideChats > 0) steps.push({ label: "Side-chat context", detail: `${trace.usedSideChats} thread${trace.usedSideChats === 1 ? "" : "s"}`, status: "done" });
-			if (trace.usedGraph > 0) steps.push({ label: "Knowledge graph", detail: `${trace.usedGraph} matched node${trace.usedGraph === 1 ? "" : "s"}`, status: "done" });
-			if (trace.usedSessions > 0) steps.push({ label: "Past sessions", detail: `${trace.usedSessions} snippet${trace.usedSessions === 1 ? "" : "s"}`, status: "done" });
-			if (trace.usedWeb > 0) {
-				steps.push({ label: "Live web search", detail: `${trace.usedWeb} result${trace.usedWeb === 1 ? "" : "s"}`, status: "done" });
-				dialog.toast(`Used ${trace.usedWeb} web search results`, "info");
-			}
-			if (attachedPdf) steps.push({ label: "PDF attachment", detail: attachedPdf.name, status: "done" });
-			if (attached) steps.push({ label: "Image attachment", detail: "Vision input", status: "done" });
-			setLiveSteps([...steps, { label: "Generating response", detail: modelLabel || cfg.activeProvider, status: "active" }]);
-
-			const usedParts: string[] = [];
-			if (trace.activeSkill) usedParts.push(`Skill: ${trace.activeSkill}`);
-			if (trace.usedGraph > 0) usedParts.push(`Graph (${trace.usedGraph})`);
-			if (trace.usedSessions > 0) usedParts.push(`Sessions (${trace.usedSessions})`);
-			if (trace.usedWeb > 0) usedParts.push(`Web (${trace.usedWeb})`);
-			setLastToolNote(usedParts.length > 0 ? usedParts.join(" · ") : null);
-
-			const reply = await callAiProvider(cfg, {
-				kind: active.kind,
-				history: active.messages,
-				userText: promptWithReasoning,
-				imageBase64: attached?.base64,
-				imageMime: attached?.mime,
-				pdfBase64: attachedPdf?.base64,
-				pdfName: attachedPdf?.name,
-				toolContext,
-				onToken: (partial) => setStreamingText(partial),
-				onThinking: (thought) => setStreamingThinking(thought),
-				signal,
-			});
-
-			steps.push({ label: "Reasoning & structure", detail: reply.thinking ? "Complete with thought trace" : "Complete", status: "done" });
-			const added: SyncGraphNode[] = [];
-			if (reply.extractedNodes.length > 0) {
-				for (const cand of reply.extractedNodes) {
-					added.push(await upsertGraphNode({ name: cand.name, statement: cand.statement, sessionId: active.id }));
+			},
+			onDataChanged: (added) => {
+				if (added.length > 0) {
+					setSessionNodes((prev) => [...added, ...prev]);
+					dialog.toast(`+${added.length} added to Knowledge Graph`, "success");
 				}
-				steps.push({ label: "Knowledge graph update", detail: `+${added.length} concept${added.length === 1 ? "" : "s"} saved`, status: "done" });
-			}
-
-			const aiMsg = await addMessage(active.id, {
-				role: "assistant",
-				text: reply.text,
-				thinking: reply.thinking,
-				agentStepsJson: JSON.stringify(steps),
-				questionJson: reply.question ? JSON.stringify(reply.question) : undefined,
-				planJson: reply.plan ? JSON.stringify(reply.plan) : undefined,
-			});
-			haptic.success();
-			setChat((prev) => (prev ? { ...prev, messages: [...prev.messages, aiMsg] } : prev));
-
-			if (added.length > 0) {
-				setSessionNodes((prev) => [...added, ...prev]);
 				onTitleChange?.();
-				dialog.toast(`+${added.length} added to Knowledge Graph`, "success");
-			}
-			scheduleCloudSync();
-		} catch (err) {
-			const message = err instanceof Error ? err.message : "Could not reach AI provider.";
-			if (message !== "Stopped.") {
-				setLastError({ message, retryText: textToSend });
-				dialog.toast(message, "error");
-			} else {
-				dialog.toast("Generation stopped");
-			}
-		} finally {
-			abortSignalRef.current = null;
-			setStreamingText("");
-			setStreamingThinking("");
-			setLiveSteps([]);
-			setSending(false);
+			},
+			onToast: (msg, tone) => dialog.toast(msg, tone),
+		});
+
+		if (result.ok) {
+			haptic.success();
+			const reloaded = await getChatWithMessages(targetChatId);
+			if (reloaded) setChat(reloaded);
 		}
 	}, [chat, sending, image, pdf, onCreated, onTitleChange, dialog]);
 
@@ -1727,10 +1677,28 @@ export function ChatScreen({
 
 	const handleRegenerate = useCallback(() => {
 		if (!chat || sending) return;
-		const lastUser = [...chat.messages].reverse().find((m) => m.role === "user");
+		const msgs = chat.messages;
+		let lastAssistantIdx = -1;
+		for (let i = msgs.length - 1; i >= 0; i--) {
+			if (msgs[i]!.role === "assistant") {
+				lastAssistantIdx = i;
+				break;
+			}
+		}
+		if (lastAssistantIdx === -1) return;
+		const lastAssistant = msgs[lastAssistantIdx]!;
+		const lastUser = [...msgs.slice(0, lastAssistantIdx)].reverse().find((m) => m.role === "user");
 		if (!lastUser) return;
 		haptic.tap();
-		void sendTurn(lastUser.text, lastUser.thinking, lastUser.confidence);
+		setChat((prev) =>
+			prev
+				? { ...prev, messages: prev.messages.filter((m) => m.id !== lastAssistant.id) }
+				: prev,
+		);
+		void sendTurn(lastUser.text, lastUser.thinking, lastUser.confidence, {
+			persistUserMessage: false,
+			replaceAssistantId: lastAssistant.id,
+		});
 	}, [chat, sending, sendTurn]);
 
 	const lastAssistantId = useMemo(() => {
@@ -2075,9 +2043,13 @@ export function ChatScreen({
 								<View style={{ flexDirection: "row", gap: 8, marginTop: 8 }}>
 									<Pressable
 										onPress={() => {
-											const t = lastError.retryText;
-											setLastError(null);
-											void sendTurn(t);
+											if (!chat || !lastError) return;
+											const { retryText, thinking, confidence, replaceAssistantId } = lastError;
+											clearChatRunError(chat.id);
+											void sendTurn(retryText, thinking, confidence, {
+												persistUserMessage: false,
+												replaceAssistantId,
+											});
 										}}
 										style={[styles.errorBtn, { backgroundColor: theme.primaryBg }]}
 									>

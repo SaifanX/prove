@@ -57,6 +57,7 @@ export const pullBundle = query({
 					statement: n.statement,
 					sessionId: n.sessionId,
 					createdAt: n.createdAt,
+					updatedAt: n.updatedAt ?? n.createdAt,
 				})),
 			chains: chains.map((ch) => ({
 				id: ch.chainId,
@@ -116,6 +117,7 @@ export const pushBundle = mutation({
 				statement: v.string(),
 				sessionId: v.optional(v.string()),
 				createdAt: v.string(),
+				updatedAt: v.optional(v.string()),
 				deleted: v.optional(v.boolean()),
 			}),
 		),
@@ -226,6 +228,7 @@ export const pushBundle = mutation({
 				.query("graphNodes")
 				.withIndex("by_user_nodeId", (q) => q.eq("userId", userId).eq("nodeId", node.id))
 				.unique();
+			const incomingTs = Date.parse(node.updatedAt ?? node.createdAt) || 0;
 			if (!existing) {
 				await ctx.db.insert("graphNodes", {
 					userId,
@@ -234,9 +237,20 @@ export const pushBundle = mutation({
 					statement: node.statement,
 					sessionId: node.sessionId,
 					createdAt: node.createdAt,
+					updatedAt: node.updatedAt ?? node.createdAt,
 					deleted: false,
 				});
 				nodesMerged += 1;
+			} else if (!existing.deleted) {
+				const existingTs = Date.parse(existing.updatedAt ?? existing.createdAt) || 0;
+				if (incomingTs > existingTs && (existing.name !== node.name || existing.statement !== node.statement)) {
+					await ctx.db.patch(existing._id, {
+						name: node.name,
+						statement: node.statement,
+						updatedAt: node.updatedAt ?? node.createdAt,
+					});
+					nodesMerged += 1;
+				}
 			}
 		}
 

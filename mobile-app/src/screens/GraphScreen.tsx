@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Pencil, Plus, Search, Trash2, X } from "lucide-react-native";
 import { deleteGraphNode, listGraphChains, listGraphNodes, upsertGraphNode } from "../db/store";
+import { scheduleCloudSync } from "../lib/convex-auth";
 import { useTheme } from "../theme/themes";
 import { TYPE } from "../theme/typography";
 import { useDialog } from "../components/DialogProvider";
@@ -53,6 +54,7 @@ export function GraphScreen({ onGraphChange }: { onGraphChange?: () => void }) {
 		setEditingNode(null);
 		setAdding(false);
 		await refresh();
+		scheduleCloudSync();
 		onGraphChange?.();
 		dialog.toast(editingNode ? "Proposition updated" : "Proposition saved locally", "success");
 	};
@@ -76,6 +78,7 @@ export function GraphScreen({ onGraphChange }: { onGraphChange?: () => void }) {
 		await deleteGraphNode(node.id);
 		setSelected(null);
 		await refresh();
+		scheduleCloudSync();
 		onGraphChange?.();
 		dialog.toast("Node deleted");
 	};

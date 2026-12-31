@@ -40,7 +40,10 @@ import {
 import { pingRemoteDesktop, syncWithDesktop, unpairDesktop } from "../lib/sync";
 import {
 	convexSyncBundle,
+	getCloudSyncStatus,
 	loadLastCloudSync,
+	subscribeCloudSyncStatus,
+	type CloudSyncSnapshot,
 	type ConvexSession,
 } from "../lib/convex-auth";
 import { listProviderModels, testProviderConnection } from "../ai/providers";
@@ -111,6 +114,9 @@ export function SettingsScreen({
 	const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
 	const [lastSync, setLastSync] = useState<string | null>(null);
 	const [syncing, setSyncing] = useState(false);
+	const [cloudStatus, setCloudStatus] = useState<CloudSyncSnapshot>(() => getCloudSyncStatus());
+
+	useEffect(() => subscribeCloudSyncStatus(setCloudStatus), []);
 	const [remoteCfg, setRemoteCfg] = useState<DesktopSyncConfig>(DEFAULT_SYNC_CONFIG);
 	const [remoteUrlDraft, setRemoteUrlDraft] = useState("");
 	const [remoteReachable, setRemoteReachable] = useState<boolean | null>(null);
@@ -1014,25 +1020,51 @@ export function SettingsScreen({
 						</Pressable>
 					)}
 
-					{/* Big SYNC bar at bottom (as marked in Screenshot 5) */}
+					{/* Big SYNC bar at bottom with explicit live status */}
 					{session && (
 						<View style={{ gap: 6, marginTop: 12 }}>
 							<Pressable
 								style={[styles.syncBarBtn, { backgroundColor: theme.primaryBg }]}
 								onPress={() => void runSync()}
-								disabled={syncing}
+								disabled={syncing || cloudStatus.state === "syncing"}
 							>
-								{syncing ? (
+								{syncing || cloudStatus.state === "syncing" ? (
 									<ActivityIndicator color={theme.primaryFg} size="small" />
 								) : (
 									<RefreshCw color={theme.primaryFg} size={16} />
 								)}
 								<Text style={{ color: theme.primaryFg, fontWeight: "700", fontSize: 15, letterSpacing: 0.6 }}>
-									{syncing ? "SYNCING…" : "SYNC"}
+									{syncing || cloudStatus.state === "syncing"
+										? "SYNCING…"
+										: cloudStatus.state === "failed"
+											? "RETRY SYNC"
+											: "SYNC"}
 								</Text>
 							</Pressable>
+							<Text
+								style={[
+									styles.meta,
+									{
+										color:
+											cloudStatus.state === "failed"
+												? theme.error
+												: cloudStatus.state === "pending"
+													? theme.warning
+													: theme.textMuted,
+										textAlign: "center",
+									},
+								]}
+							>
+								{cloudStatus.state === "failed"
+									? `Pending changes (${cloudStatus.lastError ?? "offline"})`
+									: cloudStatus.state === "pending"
+										? "Pending changes queued to sync…"
+										: cloudStatus.lastSyncedAt || lastSync
+											? `Synced · Last synced ${new Date(cloudStatus.lastSyncedAt ?? lastSync!).toLocaleTimeString()}`
+											: "Not synced yet"}
+							</Text>
 							<Text style={[styles.meta, { color: theme.textMuted, textAlign: "center" }]}>
-								{lastSync ? `Last synced ${new Date(lastSync).toLocaleTimeString()}` : "Not synced yet"}
+								Chats, Knowledge Graph &amp; Flashcards sync · Focus timer stays device-local
 							</Text>
 						</View>
 					)}

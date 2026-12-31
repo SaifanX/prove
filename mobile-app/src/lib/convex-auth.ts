@@ -324,11 +324,52 @@ export async function getValidAccessToken(forceRefresh = false): Promise<string 
 	return refreshPromise;
 }
 
+export type CloudSyncState = "synced" | "syncing" | "pending" | "failed";
+
+export interface CloudSyncSnapshot {
+	state: CloudSyncState;
+	lastSyncedAt: string | null;
+	lastError: string | null;
+	retryAttempt: number;
+}
+
+type SyncStatusListener = (snapshot: CloudSyncSnapshot) => void;
+const syncStatusListeners = new Set<SyncStatusListener>();
+let syncSnapshot: CloudSyncSnapshot = {
+	state: "synced",
+	lastSyncedAt: null,
+	lastError: null,
+	retryAttempt: 0,
+};
+
+function updateSyncSnapshot(patch: Partial<CloudSyncSnapshot>): void {
+	syncSnapshot = { ...syncSnapshot, ...patch };
+	for (const fn of syncStatusListeners) fn(syncSnapshot);
+}
+
+export function getCloudSyncStatus(): CloudSyncSnapshot {
+	return syncSnapshot;
+}
+
+export function subscribeCloudSyncStatus(listener: SyncStatusListener): () => void {
+	syncStatusListeners.add(listener);
+	listener(syncSnapshot);
+	void loadLastCloudSync().then((iso) => {
+		if (iso && !syncSnapshot.lastSyncedAt) {
+			updateSyncSnapshot({ lastSyncedAt: iso });
+		}
+	});
+	return () => {
+		syncStatusListeners.delete(listener);
+	};
+}
+
 /** Push local SQLite changes then pull remote state for the signed-in Convex user. */
 export async function convexSyncBundle(): Promise<ConvexSyncResult> {
 	let token = await getValidAccessToken(false);
 	if (!token) throw new Error("Not signed in. Please sign in to sync.");
 
+	updateSyncSnapshot({ state: "syncing", lastError: null });
 	const local = await exportLocalBundle();
 	const payload = {
 		chats: local.chats.map((c) => ({
@@ -355,6 +396,7 @@ export async function convexSyncBundle(): Promise<ConvexSyncResult> {
 			statement: n.statement,
 			...(n.sessionId !== undefined ? { sessionId: n.sessionId } : {}),
 			createdAt: n.createdAt,
+			...(n.updatedAt !== undefined ? { updatedAt: n.updatedAt } : {}),
 			...(n.deleted !== undefined ? { deleted: n.deleted } : {}),
 		})),
 		chains: local.chains.map((ch) => ({
@@ -392,6 +434,7 @@ export async function convexSyncBundle(): Promise<ConvexSyncResult> {
 		const remote = await callConvex<SyncBundle>("query", "sync:pullBundle", {}, bearer);
 		const pulled = await mergeRemoteBundle(remote);
 		await SecureStore.setItemAsync(LAST_CLOUD_SYNC_KEY, pushRes.syncedAt);
+		updateSyncSnapshot({ state: "synced", lastSyncedAt: pushRes.syncedAt, lastError: null, retryAttempt: 0 });
 		return {
 			syncedAt: pushRes.syncedAt,
 			pushedChats: pushRes.chatsMerged,
@@ -409,18 +452,26 @@ export async function convexSyncBundle(): Promise<ConvexSyncResult> {
 		const msg = err instanceof Error ? err.message : "";
 		if (msg.toLowerCase().includes("unauthenticated")) {
 			token = await getValidAccessToken(true);
-			if (!token) throw new Error("Session expired. Please sign in again.");
+			if (!token) {
+				updateSyncSnapshot({ state: "failed", lastError: "Session expired. Sign in again." });
+				throw new Error("Session expired. Please sign in again.");
+			}
 			return await run(token);
 		}
+		updateSyncSnapshot({ state: "failed", lastError: msg || "Cloud sync failed" });
 		throw err;
 	}
 }
 
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
+const RETRY_DELAYS_MS = [5_000, 15_000, 45_000] as const;
 
-/** Debounced silent background sync triggered after local edits (turns, reviews, graph). */
-export function scheduleCloudSync(onSynced?: () => void, delayMs = 3500): void {
+/** Debounced background sync with visible status + exponential backoff on failure. */
+export function scheduleCloudSync(onSynced?: () => void, delayMs = 3000, attempt = 0): void {
 	if (syncTimer) clearTimeout(syncTimer);
+	if (attempt === 0) {
+		updateSyncSnapshot({ state: "pending", lastError: null, retryAttempt: 0 });
+	}
 	syncTimer = setTimeout(() => {
 		syncTimer = null;
 		void (async () => {
@@ -429,7 +480,14 @@ export function scheduleCloudSync(onSynced?: () => void, delayMs = 3500): void {
 				if (!sess) return;
 				await convexSyncBundle();
 				onSynced?.();
-			} catch { /* offline: next launch or edit will push local changes */ }
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : "Cloud sync failed";
+				const nextAttempt = attempt + 1;
+				updateSyncSnapshot({ state: "failed", lastError: msg, retryAttempt: nextAttempt });
+				if (attempt < RETRY_DELAYS_MS.length) {
+					scheduleCloudSync(onSynced, RETRY_DELAYS_MS[attempt]!, nextAttempt);
+				}
+			}
 		})();
 	}, delayMs);
 }

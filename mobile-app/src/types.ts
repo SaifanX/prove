@@ -46,6 +46,7 @@ export interface SyncGraphNode {
 	statement: string;
 	sessionId?: string;
 	createdAt: string;
+	updatedAt?: string;
 	deleted?: boolean;
 }
 

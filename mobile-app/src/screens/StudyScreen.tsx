@@ -14,9 +14,20 @@ import { useTheme } from "../theme/themes";
 import { TYPE } from "../theme/typography";
 import { useDialog } from "../components/DialogProvider";
 
-type TimerPreset = "sprint5" | "focus25" | "break5";
+type TimerPreset = "sprint5" | "focus25" | "break5" | "custom";
 
-const PRESET_SECONDS: Record<TimerPreset, number> = {
+interface PersistedTimerState {
+	preset: TimerPreset;
+	durationSec: number;
+	remainingSec: number;
+	endAtMs: number | null;
+	lastCompletedEndAtMs: number | null;
+	notifId: string | null;
+}
+
+const TIMER_META_KEY = "focus_timer_state";
+
+const PRESET_SECONDS: Record<Exclude<TimerPreset, "custom">, number> = {
 	sprint5: 5 * 60,
 	focus25: 25 * 60,
 	break5: 5 * 60,
@@ -32,6 +43,7 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 	const [dates, setDates] = useState<string[]>([]);
 	const [restDays, setRestDays] = useState<string[]>([]);
 	const [preset, setPreset] = useState<TimerPreset>("focus25");
+	const [durationSec, setDurationSec] = useState(PRESET_SECONDS.focus25);
 	const [customMinutes, setCustomMinutes] = useState(25);
 	const [remainingSec, setRemainingSec] = useState(PRESET_SECONDS.focus25);
 	const [endAtMs, setEndAtMs] = useState<number | null>(null);
@@ -39,18 +51,33 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 	const [remMinute, setRemMinute] = useState(0);
 	const [remEnabled, setRemEnabled] = useState(false);
 	const notifIdRef = useRef<string | null>(null);
+	const lastCompletedEndAtMsRef = useRef<number | null>(null);
 	const running = endAtMs !== null;
 
-	const loadData = useCallback(async () => {
-		const [activity, restRaw, focusRaw, remRaw] = await Promise.all([
+	const persistTimer = useCallback(async (patch: Partial<PersistedTimerState>, snapshot?: {
+		preset: TimerPreset;
+		durationSec: number;
+		remainingSec: number;
+		endAtMs: number | null;
+	}) => {
+		const next: PersistedTimerState = {
+			preset: patch.preset ?? snapshot?.preset ?? "focus25",
+			durationSec: patch.durationSec ?? snapshot?.durationSec ?? PRESET_SECONDS.focus25,
+			remainingSec: patch.remainingSec ?? snapshot?.remainingSec ?? PRESET_SECONDS.focus25,
+			endAtMs: patch.endAtMs !== undefined ? patch.endAtMs : (snapshot?.endAtMs ?? null),
+			lastCompletedEndAtMs: patch.lastCompletedEndAtMs !== undefined ? patch.lastCompletedEndAtMs : lastCompletedEndAtMsRef.current,
+			notifId: patch.notifId !== undefined ? patch.notifId : notifIdRef.current,
+		};
+		await setMeta(TIMER_META_KEY, JSON.stringify(next));
+	}, []);
+
+	const refreshActivity = useCallback(async () => {
+		const [activity, restRaw, remRaw] = await Promise.all([
 			getStudyActivityDates(),
 			getMeta("rest_days"),
-			getMeta("focus_dates"),
 			getMeta("reminder_config"),
 		]);
-		let focusDates: string[] = [];
-		try { if (focusRaw) focusDates = JSON.parse(focusRaw) as string[]; } catch { /* ignore */ }
-		setDates([...activity, ...focusDates]);
+		setDates(activity);
 		if (restRaw) {
 			try { setRestDays(JSON.parse(restRaw) as string[]); } catch { /* ignore */ }
 		}
@@ -64,9 +91,70 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 		}
 	}, []);
 
+	const logFocusSession = useCallback(async (
+		finishedPreset: TimerPreset,
+		resetToSec: number,
+		completedEndAtMs: number,
+	) => {
+		if (lastCompletedEndAtMsRef.current === completedEndAtMs) return;
+		lastCompletedEndAtMsRef.current = completedEndAtMs;
+		notifIdRef.current = null;
+		setEndAtMs(null);
+		setRemainingSec(resetToSec);
+		await persistTimer({
+			preset: finishedPreset,
+			durationSec: resetToSec,
+			remainingSec: resetToSec,
+			endAtMs: null,
+			lastCompletedEndAtMs: completedEndAtMs,
+			notifId: null,
+		});
+		if (finishedPreset === "break5") {
+			dialog.toast("Break finished — ready to focus", "info");
+			return;
+		}
+		await logStudyEvent("focus");
+		await refreshActivity();
+		onStudyChange?.();
+		dialog.toast("Focus block logged to your streak", "success");
+	}, [dialog, persistTimer, refreshActivity, onStudyChange]);
+
 	useEffect(() => {
-		void loadData();
-	}, [loadData]);
+		let cancelled = false;
+		void (async () => {
+			await refreshActivity();
+			const rawTimer = await getMeta(TIMER_META_KEY);
+			if (cancelled || !rawTimer) return;
+			try {
+				const saved = JSON.parse(rawTimer) as Partial<PersistedTimerState>;
+				const sPreset: TimerPreset =
+					saved.preset === "sprint5" || saved.preset === "focus25" || saved.preset === "break5" || saved.preset === "custom"
+						? saved.preset
+						: "focus25";
+				const sDuration = typeof saved.durationSec === "number" && saved.durationSec > 0 ? saved.durationSec : PRESET_SECONDS.focus25;
+				lastCompletedEndAtMsRef.current = typeof saved.lastCompletedEndAtMs === "number" ? saved.lastCompletedEndAtMs : null;
+				notifIdRef.current = typeof saved.notifId === "string" ? saved.notifId : null;
+
+				setPreset(sPreset);
+				setDurationSec(sDuration);
+				setCustomMinutes(Math.max(1, Math.min(180, Math.round(sDuration / 60))));
+
+				if (typeof saved.endAtMs === "number" && saved.endAtMs > 0) {
+					const left = Math.ceil((saved.endAtMs - Date.now()) / 1000);
+					if (left <= 0) {
+						await logFocusSession(sPreset, sDuration, saved.endAtMs);
+					} else {
+						setEndAtMs(saved.endAtMs);
+						setRemainingSec(left);
+					}
+				} else {
+					setEndAtMs(null);
+					setRemainingSec(typeof saved.remainingSec === "number" && saved.remainingSec > 0 ? saved.remainingSec : sDuration);
+				}
+			} catch { /* ignore corrupt timer json */ }
+		})();
+		return () => { cancelled = true; };
+	}, [refreshActivity, logFocusSession]);
 
 	const cancelNotif = async () => {
 		if (notifIdRef.current) {
@@ -75,32 +163,13 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 		}
 	};
 
-	const logFocusSession = useCallback(async (finishedPreset: TimerPreset) => {
-		if (finishedPreset === "break5") {
-			dialog.toast("Break finished — ready to focus", "info");
-			return;
-		}
-		const nowIso = new Date().toISOString();
-		const raw = await getMeta("focus_dates");
-		let list: string[] = [];
-		try { if (raw) list = JSON.parse(raw) as string[]; } catch { /* ignore */ }
-		const next = [...list, nowIso].slice(-500);
-		await setMeta("focus_dates", JSON.stringify(next));
-		await logStudyEvent("focus");
-		await loadData();
-		onStudyChange?.();
-		dialog.toast("Focus block logged to your streak", "success");
-	}, [dialog, loadData, onStudyChange]);
-
-	// Wall-clock timer that stays accurate across screen lock and app switches
+	// Wall-clock timer synced with SQLite so navigation & force-close never drop state
 	useEffect(() => {
 		if (!endAtMs) return;
 		const tick = () => {
 			const left = Math.ceil((endAtMs - Date.now()) / 1000);
 			if (left <= 0) {
-				setEndAtMs(null);
-				setRemainingSec(PRESET_SECONDS[preset]);
-				void logFocusSession(preset);
+				void logFocusSession(preset, durationSec, endAtMs);
 			} else {
 				setRemainingSec(left);
 			}
@@ -114,36 +183,52 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 			clearInterval(id);
 			sub.remove();
 		};
-	}, [endAtMs, preset, logFocusSession]);
+	}, [endAtMs, preset, durationSec, logFocusSession]);
 
 	const toggleTimer = async () => {
 		if (running) {
-			setRemainingSec(Math.max(0, Math.ceil((endAtMs! - Date.now()) / 1000)));
+			const pausedLeft = Math.max(1, Math.ceil((endAtMs! - Date.now()) / 1000));
+			setRemainingSec(pausedLeft);
 			setEndAtMs(null);
 			await cancelNotif();
+			await persistTimer({ preset, durationSec, remainingSec: pausedLeft, endAtMs: null, notifId: null });
 			return;
 		}
 		const target = Date.now() + Math.max(1, remainingSec) * 1000;
 		setEndAtMs(target);
 		await cancelNotif();
+		let newNotifId: string | null = null;
 		try {
-			notifIdRef.current = await Notifications.scheduleNotificationAsync({
+			newNotifId = await Notifications.scheduleNotificationAsync({
 				content: {
 					title: preset === "break5" ? "Break over" : "Focus block complete",
 					body: preset === "break5" ? "Ready for your next block." : "Logged to your Prove streak.",
 				},
 				trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: new Date(target) },
 			});
+			notifIdRef.current = newNotifId;
 		} catch { /* notification optional if permission denied */ }
+		await persistTimer({ preset, durationSec, remainingSec, endAtMs: target, notifId: newNotifId });
 	};
 
-	const selectPreset = async (next: TimerPreset) => {
+	const selectPreset = async (next: Exclude<TimerPreset, "custom">) => {
+		haptic.select();
+		await cancelNotif();
+		const nextSec = PRESET_SECONDS[next];
+		setEndAtMs(null);
+		setPreset(next);
+		setDurationSec(nextSec);
+		setCustomMinutes(Math.round(nextSec / 60));
+		setRemainingSec(nextSec);
+		await persistTimer({ preset: next, durationSec: nextSec, remainingSec: nextSec, endAtMs: null, notifId: null });
+	};
+
+	const resetTimer = async () => {
 		haptic.select();
 		await cancelNotif();
 		setEndAtMs(null);
-		setPreset(next);
-		setCustomMinutes(Math.round(PRESET_SECONDS[next] / 60));
-		setRemainingSec(PRESET_SECONDS[next]);
+		setRemainingSec(durationSec);
+		await persistTimer({ preset, durationSec, remainingSec: durationSec, endAtMs: null, notifId: null });
 	};
 
 	const stats = useMemo(() => {
@@ -209,37 +294,45 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 
 	const saveReminder = async (hour: number, minute: number, enabled: boolean) => {
 		const prevId = await getMeta("reminder_notif_id");
-		if (prevId) {
-			await Notifications.cancelScheduledNotificationAsync(prevId).catch(() => {});
-		}
 		if (!enabled) {
+			if (prevId) {
+				await Notifications.cancelScheduledNotificationAsync(prevId).catch(() => {});
+			}
 			setRemEnabled(false);
 			await setMeta("reminder_config", JSON.stringify({ hour, minute, enabled: false }));
 			await setMeta("reminder_notif_id", "");
 			dialog.toast("Daily reminder turned off");
 			return;
 		}
+		// Verify permission & schedule new notification BEFORE cancelling old reminder
 		const perm = await Notifications.requestPermissionsAsync();
 		if (!perm.granted) {
-			dialog.toast("Enable notifications in Android settings", "error");
+			dialog.toast("Enable notifications in Android settings — existing reminder unchanged", "error");
 			return;
 		}
-		const id = await Notifications.scheduleNotificationAsync({
-			content: {
-				title: "Prove Study Reminder",
-				body:
-					stats.streak > 1
-						? `Keep your ${stats.streak}-day streak alive with a quick 5m sprint.`
-						: "Time for a quick study session — flashcards work offline.",
-			},
-			trigger: { type: Notifications.SchedulableTriggerInputTypes.DAILY, hour, minute },
-		});
-		setRemHour(hour);
-		setRemMinute(minute);
-		setRemEnabled(true);
-		await setMeta("reminder_config", JSON.stringify({ hour, minute, enabled: true }));
-		await setMeta("reminder_notif_id", id);
-		dialog.toast(`Daily reminder set for ${formatReminderTime(hour, minute)}`, "success");
+		try {
+			const id = await Notifications.scheduleNotificationAsync({
+				content: {
+					title: "Prove Study Reminder",
+					body:
+						stats.streak > 1
+							? `Keep your ${stats.streak}-day streak alive with a quick 5m sprint.`
+							: "Time for a quick study session — flashcards work offline.",
+				},
+				trigger: { type: Notifications.SchedulableTriggerInputTypes.DAILY, hour, minute },
+			});
+			if (prevId && prevId !== id) {
+				await Notifications.cancelScheduledNotificationAsync(prevId).catch(() => {});
+			}
+			setRemHour(hour);
+			setRemMinute(minute);
+			setRemEnabled(true);
+			await setMeta("reminder_config", JSON.stringify({ hour, minute, enabled: true }));
+			await setMeta("reminder_notif_id", id);
+			dialog.toast(`Daily reminder set for ${formatReminderTime(hour, minute)}`, "success");
+		} catch {
+			dialog.toast("Could not schedule reminder", "error");
+		}
 	};
 
 	const clock = `${String(Math.floor(remainingSec / 60)).padStart(2, "0")}:${String(remainingSec % 60).padStart(2, "0")}`;
@@ -279,8 +372,12 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 							items={MINUTES_1_TO_180}
 							selectedValue={customMinutes}
 							onValueChange={(m) => {
+								const nextSec = m * 60;
+								setPreset("custom");
 								setCustomMinutes(m);
-								setRemainingSec(m * 60);
+								setDurationSec(nextSec);
+								setRemainingSec(nextSec);
+								void persistTimer({ preset: "custom", durationSec: nextSec, remainingSec: nextSec, endAtMs: null, notifId: null });
 							}}
 							formatLabel={(m) => String(m).padStart(2, "0")}
 							width={92}
@@ -295,7 +392,7 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 							{running ? "Pause" : "Start"}
 						</Text>
 					</Pressable>
-					<Pressable style={[styles.resetBtn, { borderColor: theme.border }]} onPress={() => void selectPreset(preset)}>
+					<Pressable style={[styles.resetBtn, { borderColor: theme.border }]} onPress={() => void resetTimer()}>
 						<RotateCcw color={theme.text} size={15} />
 					</Pressable>
 				</View>

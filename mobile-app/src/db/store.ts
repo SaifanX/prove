@@ -40,6 +40,7 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 				statement TEXT NOT NULL,
 				session_id TEXT,
 				created_at TEXT NOT NULL,
+				updated_at TEXT,
 				deleted INTEGER DEFAULT 0
 			);
 			CREATE TABLE IF NOT EXISTS graph_chains (
@@ -85,6 +86,7 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN answer_json TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN plan_json TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN agent_steps_json TEXT"); } catch { /* exists */ }
+		try { await db.execAsync("ALTER TABLE graph_nodes ADD COLUMN updated_at TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE chats ADD COLUMN pinned INTEGER DEFAULT 0"); } catch { /* exists */ }
 		try {
 			await db.execAsync(`
@@ -329,6 +331,11 @@ export async function saveMessageAnswer(messageId: string, answerJson: string): 
 	await db.runAsync("UPDATE messages SET answer_json = ? WHERE id = ?", [answerJson, messageId]);
 }
 
+export async function deleteMessage(messageId: string): Promise<void> {
+	const db = await getDb();
+	await db.runAsync("DELETE FROM messages WHERE id = ?", [messageId]);
+}
+
 export async function addMessage(
 	chatId: string,
 	message: Omit<SyncMessage, "id" | "createdAt"> & { id?: string; createdAt?: string },
@@ -368,15 +375,21 @@ export async function addMessage(
 
 export async function listGraphNodes(): Promise<SyncGraphNode[]> {
 	const db = await getDb();
-	const rows = await db.getAllAsync<{ id: string; name: string; statement: string; session_id: string | null; created_at: string }>(
-		"SELECT * FROM graph_nodes WHERE deleted = 0 ORDER BY created_at DESC",
-	);
+	const rows = await db.getAllAsync<{
+		id: string;
+		name: string;
+		statement: string;
+		session_id: string | null;
+		created_at: string;
+		updated_at: string | null;
+	}>("SELECT * FROM graph_nodes WHERE deleted = 0 ORDER BY created_at DESC");
 	return rows.map((r) => ({
 		id: r.id,
 		name: r.name,
 		statement: r.statement,
 		sessionId: r.session_id ?? undefined,
 		createdAt: r.created_at,
+		updatedAt: r.updated_at ?? r.created_at,
 	}));
 }
 
@@ -398,24 +411,34 @@ export async function listGraphChains(): Promise<SyncGraphChain[]> {
 	return out;
 }
 
-export async function upsertGraphNode(node: Omit<SyncGraphNode, "id" | "createdAt"> & { id?: string; createdAt?: string }): Promise<SyncGraphNode> {
+export async function upsertGraphNode(
+	node: Omit<SyncGraphNode, "id" | "createdAt"> & { id?: string; createdAt?: string; updatedAt?: string },
+): Promise<SyncGraphNode> {
 	const db = await getDb();
 	const id = node.id ?? makeId("node");
-	const createdAt = node.createdAt ?? new Date().toISOString();
+	const now = new Date().toISOString();
+	let createdAt = node.createdAt;
+	if (!createdAt && node.id) {
+		const existing = await db.getFirstAsync<{ created_at: string }>("SELECT created_at FROM graph_nodes WHERE id = ?", [id]);
+		createdAt = existing?.created_at;
+	}
+	createdAt = createdAt ?? now;
+	const updatedAt = node.updatedAt ?? now;
 	await db.runAsync(
-		"INSERT OR REPLACE INTO graph_nodes (id, name, statement, session_id, created_at, deleted) VALUES (?, ?, ?, ?, ?, 0)",
-		[id, node.name.trim(), node.statement.trim(), node.sessionId ?? null, createdAt],
+		"INSERT OR REPLACE INTO graph_nodes (id, name, statement, session_id, created_at, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, 0)",
+		[id, node.name.trim(), node.statement.trim(), node.sessionId ?? null, createdAt, updatedAt],
 	);
-	return { id, name: node.name.trim(), statement: node.statement.trim(), sessionId: node.sessionId, createdAt };
+	return { id, name: node.name.trim(), statement: node.statement.trim(), sessionId: node.sessionId, createdAt, updatedAt };
 }
 
 export async function deleteGraphNode(id: string): Promise<void> {
 	const db = await getDb();
+	const now = new Date().toISOString();
 	await db.withTransactionAsync(async () => {
-		await db.runAsync("UPDATE graph_nodes SET deleted = 1 WHERE id = ?", [id]);
+		await db.runAsync("UPDATE graph_nodes SET deleted = 1, updated_at = ? WHERE id = ?", [now, id]);
 		await db.runAsync(
 			"INSERT OR REPLACE INTO deleted_tombstones (kind, id, deleted_at) VALUES ('node', ?, ?)",
-			[id, new Date().toISOString()],
+			[id, now],
 		);
 	});
 }
@@ -452,7 +475,10 @@ export async function listFlashcards(): Promise<SyncFlashcard[]> {
 	}));
 }
 
-export async function saveFlashcard(card: SyncFlashcard): Promise<void> {
+export async function saveFlashcard(
+	card: SyncFlashcard,
+	options?: { logReview?: boolean },
+): Promise<void> {
 	const db = await getDb();
 	await db.runAsync(
 		`INSERT OR REPLACE INTO flashcards
@@ -464,7 +490,7 @@ export async function saveFlashcard(card: SyncFlashcard): Promise<void> {
 			card.deleted ? 1 : 0,
 		],
 	);
-	if (card.reps > 0 && !card.deleted) {
+	if (options?.logReview && !card.deleted) {
 		await logStudyEvent("review");
 	}
 }
@@ -668,13 +694,26 @@ export async function mergeRemoteBundle(bundle: SyncBundle): Promise<{ chats: nu
 
 		for (const node of bundle.nodes) {
 			if (node.deleted || deletedNodes.has(node.id)) continue;
-			const exists = await db.getFirstAsync<{ id: string }>("SELECT id FROM graph_nodes WHERE id = ?", [node.id]);
-			if (!exists) {
+			const existing = await db.getFirstAsync<{ id: string; created_at: string; updated_at: string | null }>(
+				"SELECT id, created_at, updated_at FROM graph_nodes WHERE id = ?",
+				[node.id],
+			);
+			const incomingTs = Date.parse(node.updatedAt || node.createdAt) || 0;
+			if (!existing) {
 				await db.runAsync(
-					"INSERT INTO graph_nodes (id, name, statement, session_id, created_at, deleted) VALUES (?, ?, ?, ?, ?, 0)",
-					[node.id, node.name, node.statement, node.sessionId ?? null, node.createdAt],
+					"INSERT INTO graph_nodes (id, name, statement, session_id, created_at, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, 0)",
+					[node.id, node.name, node.statement, node.sessionId ?? null, node.createdAt, node.updatedAt ?? node.createdAt],
 				);
 				nodesCount += 1;
+			} else {
+				const localTs = Date.parse(existing.updated_at || existing.created_at) || 0;
+				if (incomingTs > localTs) {
+					await db.runAsync(
+						"UPDATE graph_nodes SET name = ?, statement = ?, updated_at = ?, deleted = 0 WHERE id = ?",
+						[node.name, node.statement, node.updatedAt ?? node.createdAt, node.id],
+					);
+					nodesCount += 1;
+				}
 			}
 		}
 
