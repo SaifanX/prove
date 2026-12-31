@@ -494,6 +494,14 @@ export type SessionKindFilter = SessionFilter;
 const KIND_FILTER_KEY = "lh:session-kind-filter";
 
 function SessionsSidebar() {
+	const pathname = usePathname();
+	if (pathname === "/signin" || pathname === "/signup" || pathname.startsWith("/companion")) {
+		return null;
+	}
+	return <SessionsSidebarInner />;
+}
+
+function SessionsSidebarInner() {
 	const { appearance: { compactSessionList } } = useAppearance();
 	const interactions = useInteractionLayers();
 	const { open, isMobile, toggle } = useSidebar();
@@ -1327,6 +1335,7 @@ function SessionsSidebar() {
 export function AppShell({ children }: { children: React.ReactNode }) {
 	const [contentRoot, setContentRoot] = useState<HTMLElement | null>(null);
 	const pathname = usePathname();
+	const hideChrome = pathname === "/signin" || pathname === "/signup" || pathname.startsWith("/companion");
 	return (
 		<HostRouteLifetimeProvider pathname={pathname}>
 		<HostContentRootContext.Provider value={contentRoot}>
@@ -1336,10 +1345,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 				{/* The single document-level keydown listener (keyboard wave A) —
 				    after the content in the tree, but it's window-level so order only
 				    matters for the events it dispatches, never for DOM priority. */}
-				<KeyboardShortcuts />
-				<RecordingSign />
-				<PluginWidgets />
-				<StartupMessage />
+				{!hideChrome && (
+					<>
+						<KeyboardShortcuts />
+						<RecordingSign />
+						<PluginWidgets />
+						<StartupMessage />
+					</>
+				)}
 			</SettingsDialogProvider></InteractionLayersProvider>
 		</HostContentRootContext.Provider>
 		</HostRouteLifetimeProvider>

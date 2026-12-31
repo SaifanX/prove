@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useConvexAuth } from "convex/react";
+import { useAuthActions } from "@convex-dev/auth/react";
 
 const PUBLIC_PATHS = ["/signin", "/signup"];
 
@@ -10,12 +11,28 @@ export function AuthGate({ children }: { children: ReactNode }) {
 	const pathname = usePathname();
 	const router = useRouter();
 	const { isAuthenticated, isLoading } = useConvexAuth();
+	const { setSession } = useAuthActions();
 	const [syncState, setSyncState] = useState<"idle" | "syncing" | "offline">("idle");
+	const [refreshState, setRefreshState] = useState<"pending" | "restoring" | "none" | "offline">("pending");
 	const [companionChecked, setCompanionChecked] = useState(false);
 	const [companionAuthed, setCompanionAuthed] = useState(false);
+	const hadAuthRef = useRef(false);
 
 	const isPublic =
 		PUBLIC_PATHS.includes(pathname) || pathname.startsWith("/companion");
+
+	useEffect(() => {
+		if (isAuthenticated) {
+			hadAuthRef.current = true;
+			setRefreshState("none");
+		}
+	}, [isAuthenticated]);
+
+	useEffect(() => {
+		if (refreshState !== "restoring" || isAuthenticated) return;
+		const fallback = setTimeout(() => setRefreshState("none"), 5000);
+		return () => clearTimeout(fallback);
+	}, [refreshState, isAuthenticated]);
 
 	useEffect(() => {
 		if (typeof window !== "undefined") {
@@ -26,12 +43,70 @@ export function AuthGate({ children }: { children: ReactNode }) {
 		}
 	}, []);
 
+	// Recover session from the httpOnly refresh cookie whenever client auth
+	// drops or boots without a local token (e.g., server closed/restarted,
+	// port changed between :3456 / :3000 / random Electron port, or JWT expired).
+	useEffect(() => {
+		if (isLoading || isAuthenticated) return;
+		let cancelled = false;
+		let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+		const tryRefresh = async () => {
+			try {
+				const res = await fetch("/auth/refresh", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: "{}",
+					cache: "no-store",
+				});
+				if (cancelled) return;
+				if (res.status === 401 || res.status === 403) {
+					setRefreshState("none");
+					return;
+				}
+				if (!res.ok) {
+					setRefreshState("offline");
+					retryTimer = setTimeout(tryRefresh, 3000);
+					return;
+				}
+				const data = (await res.json().catch(() => null)) as {
+					tokens?: { accessToken: string } | null;
+				} | null;
+				if (cancelled) return;
+				if (data?.tokens?.accessToken) {
+					setRefreshState("restoring");
+					await setSession(data.tokens as Parameters<typeof setSession>[0]);
+					return;
+				}
+				setRefreshState("none");
+			} catch {
+				if (cancelled) return;
+				setRefreshState("offline");
+				retryTimer = setTimeout(tryRefresh, 3000);
+			}
+		};
+
+		setRefreshState("pending");
+		void tryRefresh();
+		const onRecover = () => {
+			if (!cancelled) void tryRefresh();
+		};
+		window.addEventListener("online", onRecover);
+		window.addEventListener("focus", onRecover);
+		return () => {
+			cancelled = true;
+			if (retryTimer) clearTimeout(retryTimer);
+			window.removeEventListener("online", onRecover);
+			window.removeEventListener("focus", onRecover);
+		};
+	}, [isLoading, isAuthenticated, setSession]);
+
 	useEffect(() => {
 		if (isPublic || isAuthenticated) {
 			setCompanionChecked(true);
 			return;
 		}
-		if (isLoading) return;
+		if (isLoading || refreshState === "pending" || refreshState === "restoring" || refreshState === "offline") return;
 		let cancelled = false;
 		fetch("/api/companion/session", { cache: "no-store" })
 			.then(async (res) => {
@@ -50,18 +125,22 @@ export function AuthGate({ children }: { children: ReactNode }) {
 				if (!cancelled) setCompanionChecked(true);
 			});
 		return () => { cancelled = true; };
-	}, [isLoading, isAuthenticated, isPublic]);
+	}, [isLoading, isAuthenticated, isPublic, refreshState]);
 
 	const admitted = isAuthenticated || companionAuthed;
 
 	useEffect(() => {
-		if (!isLoading && companionChecked && !admitted && !isPublic) {
+		if (isLoading || isPublic) {
+			if (!isLoading && isAuthenticated && PUBLIC_PATHS.includes(pathname)) {
+				router.replace("/");
+			}
+			return;
+		}
+		if (refreshState === "pending" || refreshState === "restoring" || refreshState === "offline") return;
+		if (companionChecked && !admitted) {
 			router.replace("/signin");
 		}
-		if (!isLoading && isAuthenticated && PUBLIC_PATHS.includes(pathname)) {
-			router.replace("/");
-		}
-	}, [isLoading, companionChecked, admitted, isAuthenticated, isPublic, pathname, router]);
+	}, [isLoading, refreshState, companionChecked, admitted, isAuthenticated, isPublic, pathname, router]);
 
 	// Silent background Convex cloud sync on launch + every 90s while signed in
 	useEffect(() => {
@@ -79,7 +158,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
 	if (isPublic) return <>{children}</>;
 
-	if (isLoading || (!admitted && !companionChecked) || !admitted) {
+	if (!admitted && (refreshState === "offline" || (hadAuthRef.current && refreshState === "pending"))) {
+		return (
+			<div className="flex min-h-dvh w-full flex-col items-center justify-center gap-2 bg-background">
+				<p className="font-mono text-xs text-muted-foreground">Reconnecting to Prove server…</p>
+			</div>
+		);
+	}
+
+	if (isLoading || !admitted || !companionChecked) {
 		return (
 			<div className="flex min-h-dvh w-full items-center justify-center bg-background">
 				<p className="font-mono text-xs text-muted-foreground">Loading…</p>
