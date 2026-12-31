@@ -50,12 +50,20 @@ function sha256Hex(value: string): string {
 	return createHash("sha256").update(value).digest("hex");
 }
 
+let cachedNics: { expiresAt: number; ips: string[] } | null = null;
+let cachedDevices: { file: string; mtimeMs: number; size: number; data: CompanionDevicesFile } | null = null;
+
 function readDevicesFile(): CompanionDevicesFile {
+	const file = DEVICES_FILE();
 	try {
-		const raw = fs.readFileSync(/* turbopackIgnore: true */ DEVICES_FILE(), "utf8");
+		const stat = fs.statSync(/* turbopackIgnore: true */ file);
+		if (cachedDevices && cachedDevices.file === file && cachedDevices.mtimeMs === stat.mtimeMs && cachedDevices.size === stat.size) {
+			return { version: 1, devices: cachedDevices.data.devices.map((d) => ({ ...d })) };
+		}
+		const raw = fs.readFileSync(/* turbopackIgnore: true */ file, "utf8");
 		const parsed = JSON.parse(raw) as Partial<CompanionDevicesFile> | null;
 		if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.devices)) return { version: 1, devices: [] };
-		return {
+		const clean: CompanionDevicesFile = {
 			version: 1,
 			devices: parsed.devices.filter(
 				(d): d is CompanionDeviceRecord =>
@@ -67,14 +75,19 @@ function readDevicesFile(): CompanionDevicesFile {
 					typeof d.lastSeenAt === "string",
 			),
 		};
+		cachedDevices = { file, mtimeMs: stat.mtimeMs, size: stat.size, data: clean };
+		return { version: 1, devices: clean.devices.map((d) => ({ ...d })) };
 	} catch {
+		cachedDevices = null;
 		return { version: 1, devices: [] };
 	}
 }
 
 function writeDevicesFile(data: CompanionDevicesFile): void {
 	fs.mkdirSync(PATHS.data, { recursive: true });
-	writeFileAtomicSync(DEVICES_FILE(), JSON.stringify(data, null, "\t") + "\n", { mode: 0o600 });
+	const file = DEVICES_FILE();
+	writeFileAtomicSync(file, JSON.stringify(data, null, "\t") + "\n", { mode: 0o600 });
+	cachedDevices = null;
 }
 
 function pruneExpiredPairCodes(now = Date.now()): void {
@@ -83,11 +96,9 @@ function pruneExpiredPairCodes(now = Date.now()): void {
 	}
 }
 
-export function detectCompanionUrls(port: number, publicUrl?: string): string[] {
-	const urls: string[] = [];
-	const normalizedPublic = publicUrl?.trim().replace(/\/+$/, "");
-	if (normalizedPublic) urls.push(normalizedPublic);
-
+function getOrderedLanIps(): string[] {
+	const now = Date.now();
+	if (cachedNics && cachedNics.expiresAt > now) return cachedNics.ips;
 	const interfaces = os.networkInterfaces();
 	const lan: string[] = [];
 	const tailscale: string[] = [];
@@ -97,24 +108,45 @@ export function detectCompanionUrls(port: number, publicUrl?: string): string[] 
 		for (const addr of list ?? []) {
 			if (addr.family !== "IPv4" || addr.internal) continue;
 			const ip = addr.address;
-			const url = `http://${ip}:${port}`;
-			if (ip.startsWith("100.")) {
-				tailscale.push(url);
-			} else if (ip.startsWith("192.168.") || ip.startsWith("10.") || /^172\.(1[6-9]|2\d|3[01])\./.test(ip)) {
-				lan.push(url);
-			} else {
-				other.push(url);
-			}
+			if (ip.startsWith("100.")) tailscale.push(ip);
+			else if (ip.startsWith("192.168.") || ip.startsWith("10.") || /^172\.(1[6-9]|2\d|3[01])\./.test(ip)) lan.push(ip);
+			else other.push(ip);
 		}
 	}
+	const ips = [...new Set([...lan, ...tailscale, ...other])];
+	cachedNics = { expiresAt: now + 5000, ips };
+	return ips;
+}
 
-	for (const candidate of [...lan, ...tailscale, ...other]) {
-		if (!urls.includes(candidate)) urls.push(candidate);
+export function companionPortsFromRequest(request: Request, configuredPort: number): number[] {
+	const ports: number[] = [];
+	try {
+		const host = request.headers.get("host");
+		const parsed = host ? new URL(`http://${host}`) : new URL(request.url);
+		const p = Number.parseInt(parsed.port, 10);
+		if (Number.isInteger(p) && p >= 1 && p <= 65535) ports.push(p);
+	} catch { /* ignore */ }
+	if (!ports.includes(configuredPort)) ports.push(configuredPort);
+	return ports;
+}
+
+export function detectCompanionUrls(port: number | readonly number[], publicUrl?: string): string[] {
+	const urls: string[] = [];
+	const normalizedPublic = publicUrl?.trim().replace(/\/+$/, "");
+	if (normalizedPublic) urls.push(normalizedPublic);
+
+	const portList = Array.isArray(port) ? [...new Set(port)] : [port];
+	const ips = getOrderedLanIps();
+	for (const p of portList) {
+		for (const ip of ips) {
+			const candidate = `http://${ip}:${p}`;
+			if (!urls.includes(candidate)) urls.push(candidate);
+		}
 	}
 	return urls;
 }
 
-export function createPairingCode(port: number, publicUrl?: string): { code: string; expiresAt: string; urls: string[] } {
+export function createPairingCode(port: number | readonly number[], publicUrl?: string): { code: string; expiresAt: string; urls: string[] } {
 	const now = Date.now();
 	pruneExpiredPairCodes(now);
 	if (pairCodes.size >= 10) {

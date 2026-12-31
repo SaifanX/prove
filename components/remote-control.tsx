@@ -25,7 +25,7 @@ interface DevicesPayload {
 	devices: RemoteDevice[];
 }
 
-export function RemoteControlButton({ compact = false }: { compact?: boolean }) {
+export function RemoteControlButton({ compact = false, align = "right" }: { compact?: boolean; align?: "left" | "right" }) {
 	const [hiddenRemoteClient, setHiddenRemoteClient] = useState(false);
 	const [open, setOpen] = useState(false);
 	const [state, setState] = useState<DevicesPayload>({
@@ -62,9 +62,10 @@ export function RemoteControlButton({ compact = false }: { compact?: boolean }) 
 	useEffect(() => {
 		if (hiddenRemoteClient) return;
 		void refresh();
+		const intervalMs = open ? 8_000 : 45_000;
 		const id = setInterval(() => {
 			if (!document.hidden) void refresh();
-		}, 12_000);
+		}, intervalMs);
 		const onUpdated = () => void refresh();
 		window.addEventListener("lh:companion-updated", onUpdated);
 		window.addEventListener("lh:settings-saved", onUpdated);
@@ -73,7 +74,7 @@ export function RemoteControlButton({ compact = false }: { compact?: boolean }) 
 			window.removeEventListener("lh:companion-updated", onUpdated);
 			window.removeEventListener("lh:settings-saved", onUpdated);
 		};
-	}, [hiddenRemoteClient, refresh]);
+	}, [hiddenRemoteClient, open, refresh]);
 
 	useEffect(() => {
 		if (!open) return;
@@ -200,7 +201,10 @@ export function RemoteControlButton({ compact = false }: { compact?: boolean }) 
 					role="dialog"
 					aria-label="Remote Control"
 					data-testid="remote-control-popover"
-					className="absolute right-0 top-full z-50 mt-2 w-80 rounded-xl border border-border bg-popover p-3.5 text-xs shadow-2xl"
+					className={cn(
+						"absolute top-full z-50 mt-2 w-80 rounded-xl border border-border bg-popover p-3.5 text-xs shadow-2xl",
+						align === "left" ? "left-0" : "right-0",
+					)}
 				>
 					<div className="mb-3 flex items-center justify-between gap-2">
 						<div className="flex items-center gap-2">

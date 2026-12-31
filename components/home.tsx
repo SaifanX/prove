@@ -462,10 +462,10 @@ export function Home({
 						<RecordSwitcher records={homeRecords} current={record} onPick={pickRecord} />
 					</div>
 				)}
-				<div className="pointer-events-auto ml-auto flex items-center gap-2">
-					<RemoteControlButton />
-					<RightPanelRevealButton target={surfaceTarget} floating />
+				<div className="pointer-events-auto flex items-center">
+					<RemoteControlButton align="left" />
 				</div>
+				<RightPanelRevealButton target={surfaceTarget} floating />
 			</header>
 			</div>
 			<RightPanelRegion regionRef={panelRef} />

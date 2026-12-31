@@ -6,6 +6,7 @@ import {
 	Image,
 	Keyboard,
 	KeyboardAvoidingView,
+	LayoutAnimation,
 	Modal,
 	PanResponder,
 	Platform,
@@ -15,11 +16,16 @@ import {
 	StyleSheet,
 	Text,
 	TextInput,
+	UIManager,
 	View,
 	type LayoutChangeEvent,
 	type NativeScrollEvent,
 	type NativeSyntheticEvent,
 } from "react-native";
+
+if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental) {
+	UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 import * as Clipboard from "expo-clipboard";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
@@ -97,7 +103,7 @@ import { ChatModelDrawer } from "../components/ChatModelDrawer";
 import { PlanGraphBlock } from "../components/PlanGraphBlock";
 import { SideChatModal } from "../components/SideChatModal";
 import { SafeAreaView } from "react-native-safe-area-context";
-import type { PlanBlockData, ProviderConfig, QuestionOptionItem, SideThread, StructuredQuestion, SyncChat, SyncGraphNode, SyncMessage, ThinkingLevel } from "../types";
+import type { AgentStepItem, PlanBlockData, ProviderConfig, QuestionOptionItem, SideThread, StructuredQuestion, SyncChat, SyncGraphNode, SyncMessage, ThinkingLevel } from "../types";
 
 const CONFIDENCE_STOPS = [0, 30, 50, 70, 90, 100] as const;
 const CONFIDENCE_COLORS = ["#ef4444", "#f97316", "#eab308", "#84cc16", "#22c55e", "#10b981"] as const;
@@ -894,6 +900,16 @@ const MessageRow = React.memo(function MessageRow({
 		return sanitized.plan ?? null;
 	}, [item.planJson, sanitized.plan]);
 
+	const agentSteps = useMemo<AgentStepItem[]>(() => {
+		if (!item.agentStepsJson) return [];
+		try {
+			const arr = JSON.parse(item.agentStepsJson) as unknown;
+			return Array.isArray(arr) ? (arr as AgentStepItem[]) : [];
+		} catch {
+			return [];
+		}
+	}, [item.agentStepsJson]);
+
 	if (item.role === "user") {
 		return (
 			<View
@@ -918,6 +934,12 @@ const MessageRow = React.memo(function MessageRow({
 
 	const savedAnswer = parseSavedAnswer(item.answerJson);
 	const isAnsweredOrDismissed = alreadyAnswered || Boolean(savedAnswer);
+	const hasReasoningOrSteps = Boolean(item.thinking) || agentSteps.length > 0;
+	const dropdownLabel = item.thinking && agentSteps.length > 0
+		? `Thinking · ${agentSteps.length} step${agentSteps.length === 1 ? "" : "s"}`
+		: item.thinking
+			? "Agent thinking"
+			: `Agent steps (${agentSteps.length})`;
 
 	return (
 		<View
@@ -926,24 +948,70 @@ const MessageRow = React.memo(function MessageRow({
 				isFindHighlighted && { borderLeftWidth: 2, borderLeftColor: theme.accent, paddingLeft: 10 },
 			]}
 		>
-			{item.thinking ? (
+			{hasReasoningOrSteps ? (
 				<Pressable
 					onPress={() => {
 						haptic.select();
+						LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
 						setShowThinking((v) => !v);
 					}}
 					style={[styles.thinkingBox, { borderColor: theme.hairline, backgroundColor: theme.surface }]}
 				>
-					<View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-						{showThinking ? <ChevronDown color={theme.textMuted} size={13} /> : <ChevronRight color={theme.textMuted} size={13} />}
-						<Text style={{ fontSize: 11, fontWeight: "600", color: theme.textMuted }}>
-							{showThinking ? "Hide thinking" : "Show thinking"}
+					<View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+						<View style={{ flexDirection: "row", alignItems: "center", gap: 5, flex: 1 }}>
+							{showThinking ? <ChevronDown color={theme.textMuted} size={13} /> : <ChevronRight color={theme.textMuted} size={13} />}
+							<Text style={{ fontSize: 11, fontWeight: "600", color: theme.textMuted }} numberOfLines={1}>
+								{dropdownLabel}
+							</Text>
+						</View>
+						<Text style={{ fontSize: 10, color: theme.textMuted }}>
+							{showThinking ? "Hide" : "Expand"}
 						</Text>
 					</View>
 					{showThinking ? (
-						<Text selectable style={{ fontSize: 12, lineHeight: 18, color: theme.textMuted, marginTop: 6, fontStyle: "italic" }}>
-							{item.thinking}
-						</Text>
+						<View style={{ marginTop: 8, gap: 6 }}>
+							{agentSteps.length > 0 && (
+								<View style={{ gap: 4 }}>
+									{agentSteps.map((st, sIdx) => (
+										<View key={`${st.label}-${sIdx}`} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+											<View
+												style={{
+													width: 6,
+													height: 6,
+													borderRadius: 99,
+													backgroundColor:
+														st.status === "error"
+															? theme.error
+															: st.status === "active"
+																? theme.accent
+																: theme.success,
+												}}
+											/>
+											<Text style={{ fontSize: 11, fontWeight: "600", color: theme.text }}>{st.label}</Text>
+											{st.detail ? (
+												<Text style={{ fontSize: 11, color: theme.textMuted, flex: 1 }} numberOfLines={1}>
+													· {st.detail}
+												</Text>
+											) : null}
+										</View>
+									))}
+								</View>
+							)}
+							{item.thinking ? (
+								<Text
+									selectable
+									style={{
+										fontSize: 12,
+										lineHeight: 18,
+										color: theme.textMuted,
+										fontStyle: "italic",
+										...(agentSteps.length > 0 ? { borderTopWidth: 1, borderTopColor: theme.hairline, paddingTop: 6 } : {}),
+									}}
+								>
+									{item.thinking}
+								</Text>
+							) : null}
+						</View>
 					) : null}
 				</Pressable>
 			) : null}
@@ -1029,6 +1097,9 @@ export function ChatScreen({
 	const [input, setInput] = useState("");
 	const [sending, setSending] = useState(false);
 	const [streamingText, setStreamingText] = useState("");
+	const [streamingThinking, setStreamingThinking] = useState("");
+	const [liveSteps, setLiveSteps] = useState<AgentStepItem[]>([]);
+	const [showLiveThinking, setShowLiveThinking] = useState(true);
 	const [image, setImage] = useState<{ uri: string; base64: string; mime: string } | null>(null);
 	const [pdf, setPdf] = useState<{ name: string; base64: string } | null>(null);
 	const [isRecording, setIsRecording] = useState(false);
@@ -1355,6 +1426,8 @@ export function ChatScreen({
 		if (!chat || sending) return;
 		setSending(true);
 		setStreamingText("");
+		setStreamingThinking("");
+		setLiveSteps([]);
 		setLastError(null);
 		isNearBottomRef.current = true;
 		const attached = image;
@@ -1391,20 +1464,31 @@ export function ChatScreen({
 			}
 			setChat({ ...active, title: nextTitle, messages: nextMessages });
 
+			setLiveSteps([{ label: "Gathering study context", detail: "Clock, telemetry & memory", status: "active" }]);
 			const cfg = await loadProviderConfig();
 			const promptWithReasoning = thinking
 				? `${textToSend}\nThinking: ${thinking}${typeof confidence === "number" ? ` (Confidence: ${confidence}%)` : ""}`
 				: textToSend || (attachedPdf ? `Summarize and help me understand ${attachedPdf.name}.` : "Help me understand this image.");
 
 			const { context: toolContext, trace } = await buildToolContext(cfg, promptWithReasoning, active.id);
+			const steps: AgentStepItem[] = [];
+			if (trace.activeSkill) steps.push({ label: "Teaching skill", detail: trace.activeSkill, status: "done" });
+			steps.push({ label: "Internal telemetry", detail: "Clock, streak & flashcards", status: "done" });
+			if (trace.usedGraph > 0) steps.push({ label: "Knowledge graph", detail: `${trace.usedGraph} matched node${trace.usedGraph === 1 ? "" : "s"}`, status: "done" });
+			if (trace.usedSessions > 0) steps.push({ label: "Past sessions", detail: `${trace.usedSessions} snippet${trace.usedSessions === 1 ? "" : "s"}`, status: "done" });
+			if (trace.usedWeb > 0) {
+				steps.push({ label: "Live web search", detail: `${trace.usedWeb} result${trace.usedWeb === 1 ? "" : "s"}`, status: "done" });
+				dialog.toast(`Used ${trace.usedWeb} web search results`, "info");
+			}
+			if (attachedPdf) steps.push({ label: "PDF attachment", detail: attachedPdf.name, status: "done" });
+			if (attached) steps.push({ label: "Image attachment", detail: "Vision input", status: "done" });
+			setLiveSteps([...steps, { label: "Generating response", detail: modelLabel || cfg.activeProvider, status: "active" }]);
+
 			const usedParts: string[] = [];
 			if (trace.activeSkill) usedParts.push(`Skill: ${trace.activeSkill}`);
 			if (trace.usedGraph > 0) usedParts.push(`Graph (${trace.usedGraph})`);
 			if (trace.usedSessions > 0) usedParts.push(`Sessions (${trace.usedSessions})`);
-			if (trace.usedWeb > 0) {
-				usedParts.push(`Web (${trace.usedWeb})`);
-				dialog.toast(`Used ${trace.usedWeb} web search results`, "info");
-			}
+			if (trace.usedWeb > 0) usedParts.push(`Web (${trace.usedWeb})`);
 			setLastToolNote(usedParts.length > 0 ? usedParts.join(" · ") : null);
 
 			const reply = await callAiProvider(cfg, {
@@ -1417,27 +1501,34 @@ export function ChatScreen({
 				pdfName: attachedPdf?.name,
 				toolContext,
 				onToken: (partial) => setStreamingText(partial),
+				onThinking: (thought) => setStreamingThinking(thought),
 				signal,
 			});
+
+			steps.push({ label: "Reasoning & structure", detail: reply.thinking ? "Complete with thought trace" : "Complete", status: "done" });
+			const added: SyncGraphNode[] = [];
+			if (reply.extractedNodes.length > 0) {
+				for (const cand of reply.extractedNodes) {
+					added.push(await upsertGraphNode({ name: cand.name, statement: cand.statement, sessionId: active.id }));
+				}
+				steps.push({ label: "Knowledge graph update", detail: `+${added.length} concept${added.length === 1 ? "" : "s"} saved`, status: "done" });
+			}
 
 			const aiMsg = await addMessage(active.id, {
 				role: "assistant",
 				text: reply.text,
 				thinking: reply.thinking,
+				agentStepsJson: JSON.stringify(steps),
 				questionJson: reply.question ? JSON.stringify(reply.question) : undefined,
 				planJson: reply.plan ? JSON.stringify(reply.plan) : undefined,
 			});
 			haptic.success();
 			setChat((prev) => (prev ? { ...prev, messages: [...prev.messages, aiMsg] } : prev));
 
-			if (reply.extractedNodes.length > 0) {
-				const added: SyncGraphNode[] = [];
-				for (const cand of reply.extractedNodes) {
-					added.push(await upsertGraphNode({ name: cand.name, statement: cand.statement, sessionId: active.id }));
-				}
+			if (added.length > 0) {
 				setSessionNodes((prev) => [...added, ...prev]);
 				onTitleChange?.();
-				dialog.toast(`+${reply.extractedNodes.length} added to Knowledge Graph`, "success");
+				dialog.toast(`+${added.length} added to Knowledge Graph`, "success");
 			}
 			scheduleCloudSync();
 		} catch (err) {
@@ -1451,6 +1542,8 @@ export function ChatScreen({
 		} finally {
 			abortSignalRef.current = null;
 			setStreamingText("");
+			setStreamingThinking("");
+			setLiveSteps([]);
 			setSending(false);
 		}
 	}, [chat, sending, image, pdf, onCreated, onTitleChange, dialog]);
@@ -1872,9 +1965,10 @@ export function ChatScreen({
 					keyExtractor={(m) => m.id}
 					renderItem={renderItem}
 					contentContainerStyle={styles.list}
-					initialNumToRender={12}
+					initialNumToRender={10}
 					maxToRenderPerBatch={6}
-					windowSize={9}
+					updateCellsBatchingPeriod={40}
+					windowSize={7}
 					removeClippedSubviews={Platform.OS === "android"}
 					onScrollToIndexFailed={(info) => {
 						listRef.current?.scrollToOffset({
@@ -1897,11 +1991,69 @@ export function ChatScreen({
 					ListFooterComponent={
 						sending ? (
 							<View style={styles.assistantBlock}>
+								{(liveSteps.length > 0 || streamingThinking) && (
+									<Pressable
+										onPress={() => {
+											haptic.select();
+											LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+											setShowLiveThinking((v) => !v);
+										}}
+										style={[styles.thinkingBox, { borderColor: theme.hairline, backgroundColor: theme.surface }]}
+									>
+										<View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+											<View style={{ flexDirection: "row", alignItems: "center", gap: 5, flex: 1 }}>
+												{showLiveThinking ? <ChevronDown color={theme.textMuted} size={13} /> : <ChevronRight color={theme.textMuted} size={13} />}
+												<Text style={{ fontSize: 11, fontWeight: "600", color: theme.accent }}>
+													{`Thinking & Steps (${liveSteps.length})`}
+												</Text>
+											</View>
+											<ActivityIndicator size="small" color={theme.accent} />
+										</View>
+										{showLiveThinking && (
+											<View style={{ marginTop: 8, gap: 5 }}>
+												{liveSteps.map((st, idx) => (
+													<View key={`${st.label}-${idx}`} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+														<View
+															style={{
+																width: 6,
+																height: 6,
+																borderRadius: 99,
+																backgroundColor: st.status === "active" ? theme.accent : theme.success,
+															}}
+														/>
+														<Text style={{ fontSize: 11, fontWeight: "600", color: theme.text }}>{st.label}</Text>
+														{st.detail ? (
+															<Text style={{ fontSize: 11, color: theme.textMuted, flex: 1 }} numberOfLines={1}>
+																· {st.detail}
+															</Text>
+														) : null}
+													</View>
+												))}
+												{streamingThinking ? (
+													<Text
+														selectable
+														style={{
+															fontSize: 12,
+															lineHeight: 17,
+															color: theme.textMuted,
+															fontStyle: "italic",
+															borderTopWidth: 1,
+															borderTopColor: theme.hairline,
+															paddingTop: 6,
+														}}
+													>
+														{streamingThinking}
+													</Text>
+												) : null}
+											</View>
+										)}
+									</Pressable>
+								)}
 								{streamingText ? (
 									<MarkdownText content={streamingText} />
-								) : (
+								) : !streamingThinking ? (
 									<Text style={{ color: theme.textMuted, fontSize: 13, fontStyle: "italic" }}>Thinking…</Text>
-								)}
+								) : null}
 							</View>
 						) : lastError ? (
 							<View style={[styles.errorCard, { backgroundColor: theme.surface, borderColor: theme.error }]}>

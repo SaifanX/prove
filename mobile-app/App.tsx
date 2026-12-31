@@ -3,15 +3,23 @@ import {
 	ActivityIndicator,
 	Animated,
 	BackHandler,
+	Easing,
+	LayoutAnimation,
 	Modal,
 	PanResponder,
+	Platform,
 	Pressable,
 	ScrollView,
 	StyleSheet,
 	Text,
 	TextInput,
+	UIManager,
 	View,
 } from "react-native";
+
+if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental) {
+	UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import {
@@ -87,6 +95,7 @@ function MobileAppShell() {
 
 	const [route, setRoute] = useState<Route>("learn");
 	const [routeStack, setRouteStack] = useState<Route[]>([]);
+	const routeAnim = useRef(new Animated.Value(1)).current;
 	const [drawerOpen, setDrawerOpen] = useState(false);
 	const [graphSheetOpen, setGraphSheetOpen] = useState(false);
 	const [remoteCfg, setRemoteCfg] = useState<DesktopSyncConfig>(DEFAULT_SYNC_CONFIG);
@@ -165,6 +174,15 @@ function MobileAppShell() {
 	const [streak, setStreak] = useState(0);
 
 	const [activeChatId, setActiveChatId] = useState<string | null>(null);
+	useEffect(() => {
+		routeAnim.setValue(0.01);
+		Animated.timing(routeAnim, {
+			toValue: 1,
+			duration: 155,
+			easing: Easing.out(Easing.cubic),
+			useNativeDriver: true,
+		}).start();
+	}, [route, activeChatId, routeAnim]);
 	const [draftKind, setDraftKind] = useState<"teach" | "practice">("teach");
 	const [query, setQuery] = useState("");
 	const [homePrompt, setHomePrompt] = useState("");
@@ -633,7 +651,22 @@ function MobileAppShell() {
 			)}
 
 			{/* Main Content */}
-			<View style={styles.body}>
+			<Animated.View
+				style={[
+					styles.body,
+					{
+						opacity: routeAnim,
+						transform: [
+							{
+								translateY: routeAnim.interpolate({
+									inputRange: [0, 1],
+									outputRange: [6, 0],
+								}),
+							},
+						],
+					},
+				]}
+			>
 				{route === "chat" ? (
 					<ChatScreen
 						chatId={activeChatId}
@@ -803,7 +836,7 @@ function MobileAppShell() {
 						</View>
 					</View>
 				)}
-			</View>
+			</Animated.View>
 
 			{/* Thumb-Friendly 4-Tab Bottom Bar */}
 			{showBottomTabs && (
@@ -945,12 +978,13 @@ function MobileAppShell() {
 			<RemotePairModal
 				visible={pairModalOpen}
 				onClose={() => setPairModalOpen(false)}
-				onPaired={() => {
+				onPaired={(serverUrl) => {
 					setPairModalOpen(false);
-					void refreshRemoteStatus().then((ok) => {
-						void refreshAll();
-						if (ok) setRoute("remote");
-					});
+					setRemoteOnline(true);
+					setRemoteCfg((prev) => ({ ...prev, serverUrl }));
+					setRoute("remote");
+					void loadSyncConfig().then((cfg) => setRemoteCfg(cfg));
+					void refreshAll();
 				}}
 			/>
 

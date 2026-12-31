@@ -13,9 +13,9 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { Flashlight, QrCode, Radio, X } from "lucide-react-native";
+import { CheckCircle2, Flashlight, QrCode, Radio, RefreshCw, X } from "lucide-react-native";
 import { loadSyncConfig } from "../lib/secure-config";
-import { pairAndSyncWithQr, pairRemoteDesktop } from "../lib/sync";
+import { pairRemoteDesktopFast, parsePairingQr, syncWithDesktop } from "../lib/sync";
 import { haptic } from "../lib/haptics";
 import { useTheme } from "../theme/themes";
 import { useDialog } from "./DialogProvider";
@@ -34,37 +34,58 @@ export function RemotePairModal({
 	const [permission, requestPermission] = useCameraPermissions();
 	const [tab, setTab] = useState<"scan" | "manual">("scan");
 	const [torch, setTorch] = useState(false);
-	const [manualUrl, setManualUrl] = useState("http://192.168.0.100:3456");
+	const [manualUrl, setManualUrl] = useState("http://192.168.0.100:3000");
 	const [manualCode, setManualCode] = useState("");
 	const [busy, setBusy] = useState(false);
+	// Captured QR state: hides CameraView immediately so user can put the phone down right after scanning
+	const [capturedState, setCapturedState] = useState<{
+		phase: "connecting" | "error";
+		target: string;
+		message?: string;
+	} | null>(null);
 	const scanLockRef = useRef(false);
 
 	useEffect(() => {
 		if (!visible) {
 			scanLockRef.current = false;
 			setTorch(false);
+			setCapturedState(null);
 			return;
 		}
 		scanLockRef.current = false;
+		setCapturedState(null);
 		void loadSyncConfig().then((cfg) => {
 			if (cfg.serverUrl) setManualUrl(cfg.serverUrl);
 		});
 	}, [visible]);
 
+	const completePairingAndBackgroundSync = (serverUrl: string) => {
+		haptic.success();
+		dialog.toast(`Connected to ${serverUrl.replace(/^https?:\/\//, "")}`, "success");
+		onPaired(serverUrl);
+		void syncWithDesktop(serverUrl).catch(() => {});
+	};
+
 	const handleBarcode = async ({ data }: { data: string }) => {
 		if (scanLockRef.current || busy) return;
+		const parsed = parsePairingQr(data);
+		if (!parsed) return; // Ignore non-Prove QR codes without locking camera
 		scanLockRef.current = true;
+		setTorch(false);
 		setBusy(true);
 		haptic.tap();
+		setCapturedState({ phase: "connecting", target: parsed.urls[0] ?? parsed.serverUrl });
+		setManualUrl(parsed.urls[0] ?? parsed.serverUrl);
+		setManualCode(parsed.code);
+
 		try {
-			const res = await pairAndSyncWithQr(data);
-			haptic.success();
-			dialog.toast(`Connected · ↓${res.sync.pulledChats}/${res.sync.pulledNodes}/${res.sync.pulledCards}`, "success");
-			onPaired(res.serverUrl);
+			const res = await pairRemoteDesktopFast(parsed.urls, parsed.code);
+			completePairingAndBackgroundSync(res.serverUrl);
 		} catch (err) {
 			haptic.warning();
-			dialog.toast(err instanceof Error ? err.message : "Could not pair from QR", "error");
-			scanLockRef.current = false;
+			const msg = err instanceof Error ? err.message : "Could not connect to computer.";
+			setCapturedState({ phase: "error", target: parsed.urls.join(", "), message: msg });
+			dialog.toast(msg, "error");
 		} finally {
 			setBusy(false);
 		}
@@ -75,16 +96,20 @@ export function RemotePairModal({
 		setBusy(true);
 		haptic.tap();
 		try {
-			const res = await pairRemoteDesktop([manualUrl], manualCode);
-			haptic.success();
-			dialog.toast(`Connected · ↓${res.sync.pulledChats}/${res.sync.pulledNodes}/${res.sync.pulledCards}`, "success");
-			onPaired(res.serverUrl);
+			const res = await pairRemoteDesktopFast([manualUrl], manualCode);
+			completePairingAndBackgroundSync(res.serverUrl);
 		} catch (err) {
 			haptic.warning();
 			dialog.toast(err instanceof Error ? err.message : "Pairing failed", "error");
 		} finally {
 			setBusy(false);
 		}
+	};
+
+	const resetScan = () => {
+		haptic.tap();
+		scanLockRef.current = false;
+		setCapturedState(null);
 	};
 
 	return (
@@ -119,8 +144,47 @@ export function RemotePairModal({
 				</View>
 
 				{tab === "scan" ? (
-					<View style={styles.scanWrap}>
-						{!permission ? (
+					<View style={[styles.scanWrap, capturedState && { backgroundColor: theme.background }]}>
+						{capturedState ? (
+							<View style={[styles.capturedCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+								{capturedState.phase === "connecting" ? (
+									<>
+										<CheckCircle2 color={theme.success} size={34} />
+										<Text style={[styles.permTitle, { color: theme.text }]}>QR captured — connecting…</Text>
+										<Text style={{ color: theme.textMuted, fontSize: 12, textAlign: "center" }} numberOfLines={2}>
+											{capturedState.target}
+										</Text>
+										<ActivityIndicator color={theme.accent} style={{ marginTop: 4 }} />
+									</>
+								) : (
+									<>
+										<Text style={[styles.permTitle, { color: theme.error }]}>Could not reach computer</Text>
+										<Text style={{ color: theme.textMuted, fontSize: 12, textAlign: "center", lineHeight: 18 }}>
+											{capturedState.message}
+										</Text>
+										<View style={{ flexDirection: "row", gap: 10, marginTop: 6 }}>
+											<Pressable
+												onPress={resetScan}
+												style={[styles.secondaryBtn, { borderColor: theme.border, backgroundColor: theme.background }]}
+											>
+												<RefreshCw color={theme.text} size={14} />
+												<Text style={{ color: theme.text, fontWeight: "600", fontSize: 13 }}>Scan again</Text>
+											</Pressable>
+											<Pressable
+												onPress={() => {
+													setCapturedState(null);
+													scanLockRef.current = false;
+													setTab("manual");
+												}}
+												style={[styles.secondaryBtn, { backgroundColor: theme.primaryBg, borderColor: theme.primaryBg }]}
+											>
+												<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>Edit URL</Text>
+											</Pressable>
+										</View>
+									</>
+								)}
+							</View>
+						) : !permission ? (
 							<ActivityIndicator color={theme.textMuted} />
 						) : !permission.granted ? (
 							<View style={styles.permCard}>
@@ -156,9 +220,7 @@ export function RemotePairModal({
 								/>
 								<View style={styles.hudOverlay}>
 									<View style={styles.reticle} />
-									<Text style={styles.hudText}>
-										{busy ? "Pairing with computer…" : "Point at Desktop Remote Control QR"}
-									</Text>
+									<Text style={styles.hudText}>Point at Desktop Remote Control QR — captures automatically</Text>
 									<Pressable
 										onPress={() => setTorch((v) => !v)}
 										style={[styles.torchBtn, torch && { backgroundColor: "#ffffff" }]}
@@ -183,7 +245,7 @@ export function RemotePairModal({
 								<TextInput
 									value={manualUrl}
 									onChangeText={setManualUrl}
-									placeholder="https://xxx.trycloudflare.com or http://192.168.0.100:3456"
+									placeholder="https://xxx.trycloudflare.com or http://192.168.0.100:3000"
 									placeholderTextColor={theme.textMuted}
 									autoCapitalize="none"
 									autoCorrect={false}
@@ -237,12 +299,14 @@ const styles = StyleSheet.create({
 	tabs: { flexDirection: "row", borderBottomWidth: 1 },
 	tabBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingVertical: 12 },
 	scanWrap: { flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: "#000000" },
+	capturedCard: { width: "86%", borderWidth: 1, borderRadius: 16, padding: 22, alignItems: "center", gap: 10 },
 	permCard: { padding: 24, alignItems: "center", gap: 12 },
 	permTitle: { fontSize: 16, fontWeight: "600" },
 	hudOverlay: { flex: 1, alignItems: "center", justifyContent: "center", gap: 22, backgroundColor: "rgba(0,0,0,0.28)" },
 	reticle: { width: 220, height: 220, borderWidth: 2, borderColor: "#ffffff", borderRadius: 20 },
-	hudText: { color: "#ffffff", fontSize: 13, fontWeight: "600", backgroundColor: "rgba(0,0,0,0.58)", paddingHorizontal: 14, paddingVertical: 6, borderRadius: 99 },
+	hudText: { color: "#ffffff", fontSize: 12, fontWeight: "600", backgroundColor: "rgba(0,0,0,0.58)", paddingHorizontal: 14, paddingVertical: 6, borderRadius: 99, textAlign: "center" },
 	torchBtn: { width: 44, height: 44, borderRadius: 99, borderWidth: 1, borderColor: "#ffffff", backgroundColor: "rgba(0,0,0,0.5)", alignItems: "center", justifyContent: "center" },
+	secondaryBtn: { flexDirection: "row", alignItems: "center", gap: 6, borderWidth: 1, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10 },
 	manualWrap: { padding: 18, gap: 14 },
 	label: { fontSize: 10, fontWeight: "700", letterSpacing: 1.0 },
 	input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 11, fontSize: 14 },

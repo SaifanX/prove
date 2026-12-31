@@ -11,6 +11,7 @@ export interface AiTurnInput {
 	pdfName?: string;
 	toolContext?: string;
 	onToken?: (visibleTextSoFar: string) => void;
+	onThinking?: (thinkingSoFar: string) => void;
 	signal?: { aborted: boolean; onAbort?: () => void };
 }
 
@@ -398,7 +399,11 @@ function rescuePlainTextQuestion(
 	return { text: working };
 }
 
-export function parseStructuredOutput(raw: string, defaultQuestionType: StructuredQuestion["type"] = "check"): AiTurnOutput {
+export function parseStructuredOutput(
+	raw: string,
+	defaultQuestionType: StructuredQuestion["type"] = "check",
+	extraThinking?: string,
+): AiTurnOutput {
 	let working = raw;
 	let thinking: string | undefined;
 	let question: StructuredQuestion | undefined;
@@ -407,14 +412,15 @@ export function parseStructuredOutput(raw: string, defaultQuestionType: Structur
 
 	// 1. Strip any code-fence wrapper around XML tags first
 	working = working.replace(
-		/```(?:json|xml|html)?\s*(<(?:thinking|problem|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|problem|lh_plan|lh_question|lh_nodes)>)\s*```/gi,
+		/```(?:json|xml|html)?\s*(<(?:thinking|think|problem|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|think|problem|lh_plan|lh_question|lh_nodes)>)\s*```/gi,
 		"$1",
 	);
 
-	// 2. Extract all <thinking> blocks
+	// 2. Extract all <thinking> / <think> blocks + combine with provider-native reasoning stream
 	const thinkParts: string[] = [];
-	working = working.replace(/<thinking>\s*([\s\S]*?)\s*<\/thinking>/gi, (_, inner: string) => {
-		if (inner.trim()) thinkParts.push(inner.trim());
+	if (extraThinking?.trim()) thinkParts.push(extraThinking.trim());
+	working = working.replace(/<(?:thinking|think)>\s*([\s\S]*?)\s*<\/(?:thinking|think)>/gi, (_, inner: string) => {
+		if (inner.trim() && !thinkParts.includes(inner.trim())) thinkParts.push(inner.trim());
 		return "";
 	});
 	if (thinkParts.length > 0) thinking = thinkParts.join("\n\n");
@@ -500,7 +506,7 @@ export function parseStructuredOutput(raw: string, defaultQuestionType: Structur
 
 	// Clean any stray closing tags
 	working = working
-		.replace(/<\/?(?:thinking|problem|lh_plan|lh_question|lh_nodes)>/gi, "")
+		.replace(/<\/?(?:thinking|think|problem|lh_plan|lh_question|lh_nodes)>/gi, "")
 		.replace(/\n{3,}/g, "\n\n")
 		.trim();
 
@@ -587,13 +593,20 @@ export function getActiveModelLabel(config: ProviderConfig): string {
 	}
 }
 
+type StreamDelta = string | { text?: string; thinking?: string };
+
+function normalizeStreamDelta(d: StreamDelta): { text: string; thinking: string } {
+	if (typeof d === "string") return { text: d, thinking: "" };
+	return { text: d.text ?? "", thinking: d.thinking ?? "" };
+}
+
 /** Non-streaming fetch fallback for Android devices where XHR streaming errors. */
 async function postJsonFallback(
 	url: string,
 	headers: Record<string, string>,
 	body: Record<string, unknown>,
-	extractNonStream: (json: Record<string, unknown>) => string,
-): Promise<string> {
+	extractNonStream: (json: Record<string, unknown>) => StreamDelta,
+): Promise<{ text: string; thinking: string }> {
 	const nonStreamBody = { ...body };
 	if ("stream" in nonStreamBody) nonStreamBody.stream = false;
 	const res = await fetch(url, {
@@ -604,7 +617,7 @@ async function postJsonFallback(
 	const raw = await res.text();
 	if (!res.ok) throw new Error(parseErrorBody(res.status, raw));
 	const json = JSON.parse(raw) as Record<string, unknown>;
-	return extractNonStream(json);
+	return normalizeStreamDelta(extractNonStream(json));
 }
 
 /**
@@ -615,11 +628,12 @@ function postSse(
 	url: string,
 	headers: Record<string, string>,
 	body: Record<string, unknown>,
-	extractDelta: (json: Record<string, unknown>) => string,
-	extractNonStream: (json: Record<string, unknown>) => string,
+	extractDelta: (json: Record<string, unknown>) => StreamDelta,
+	extractNonStream: (json: Record<string, unknown>) => StreamDelta,
 	onToken?: (visibleTextSoFar: string) => void,
+	onThinking?: (thinkingSoFar: string) => void,
 	signal?: { aborted: boolean; onAbort?: () => void },
-): Promise<string> {
+): Promise<{ text: string; thinking: string }> {
 	return new Promise((resolve, reject) => {
 		const xhr = new XMLHttpRequest();
 		xhr.open("POST", url);
@@ -639,12 +653,18 @@ function postSse(
 		let seen = 0;
 		let lineBuffer = "";
 		let accumulated = "";
+		let accumulatedThinking = "";
 		let sawSse = false;
 		let lastEmitMs = 0;
 		let pendingEmitTimer: ReturnType<typeof setTimeout> | null = null;
 
+		const emitNow = () => {
+			if (onToken) onToken(stripPendingTags(accumulated));
+			if (onThinking && accumulatedThinking) onThinking(accumulatedThinking.trim());
+		};
+
 		const flushTokenUi = (force = false) => {
-			if (!onToken) return;
+			if (!onToken && !onThinking) return;
 			const now = Date.now();
 			if (force || now - lastEmitMs >= 65) {
 				if (pendingEmitTimer) {
@@ -652,12 +672,12 @@ function postSse(
 					pendingEmitTimer = null;
 				}
 				lastEmitMs = now;
-				onToken(stripPendingTags(accumulated));
+				emitNow();
 			} else if (!pendingEmitTimer) {
 				pendingEmitTimer = setTimeout(() => {
 					pendingEmitTimer = null;
 					lastEmitMs = Date.now();
-					onToken(stripPendingTags(accumulated));
+					emitNow();
 				}, 65 - (now - lastEmitMs));
 			}
 		};
@@ -674,10 +694,15 @@ function postSse(
 				if (!payload || payload === "[DONE]") continue;
 				try {
 					const json = JSON.parse(payload) as Record<string, unknown>;
-					const delta = extractDelta(json);
-					if (delta) {
+					const { text, thinking } = normalizeStreamDelta(extractDelta(json));
+					if (text) {
 						sawSse = true;
-						accumulated += delta;
+						accumulated += text;
+						gotDelta = true;
+					}
+					if (thinking) {
+						sawSse = true;
+						accumulatedThinking += thinking;
 						gotDelta = true;
 					}
 				} catch { /* partial/non-json SSE comment */ }
@@ -705,16 +730,16 @@ function postSse(
 				reject(new Error(parseErrorBody(xhr.status, xhr.responseText)));
 				return;
 			}
-			if (sawSse && accumulated.trim()) {
+			if (sawSse && (accumulated.trim() || accumulatedThinking.trim())) {
 				flushTokenUi(true);
-				resolve(accumulated);
+				resolve({ text: accumulated, thinking: accumulatedThinking });
 				return;
 			}
 			try {
 				const json = JSON.parse(xhr.responseText) as Record<string, unknown>;
-				resolve(extractNonStream(json));
+				resolve(normalizeStreamDelta(extractNonStream(json)));
 			} catch {
-				resolve(accumulated || xhr.responseText);
+				resolve({ text: accumulated || xhr.responseText, thinking: accumulatedThinking });
 			}
 		};
 
@@ -784,20 +809,39 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 			}
 			return { role: m.role === "assistant" ? "model" : "user", parts };
 		});
-		const body = { system_instruction: { parts: [{ text: system }] }, contents };
+		const thinkingSlot = input.imageBase64 || input.pdfBase64 ? config.agent?.visionThinking : config.agent?.strongThinking;
+		const wantThoughts = thinkingSlot !== "off" && /2\.5|3|thinking/i.test(model);
+		const body: Record<string, unknown> = {
+			system_instruction: { parts: [{ text: system }] },
+			contents,
+			...(wantThoughts ? { generationConfig: { thinkingConfig: { includeThoughts: true } } } : {}),
+		};
 		const extract = (data: Record<string, unknown>) => {
-			const cands = data.candidates as { content?: { parts?: { text?: string }[] } }[] | undefined;
-			return cands?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+			const cands = data.candidates as { content?: { parts?: { text?: string; thought?: boolean }[] } }[] | undefined;
+			const parts = cands?.[0]?.content?.parts ?? [];
+			let text = "";
+			let thinking = "";
+			for (const p of parts) {
+				if (p.thought) thinking += p.text ?? "";
+				else text += p.text ?? "";
+			}
+			return { text, thinking };
 		};
 		try {
-			const reply = await postSse(sseUrl, { "Content-Type": "application/json" }, body, extract, extract, input.onToken, input.signal);
-			return parseStructuredOutput(reply, input.kind === "practice" ? "quiz" : "check");
+			const reply = await postSse(sseUrl, { "Content-Type": "application/json" }, body, extract, extract, input.onToken, input.onThinking, input.signal);
+			return parseStructuredOutput(reply.text, input.kind === "practice" ? "quiz" : "check", reply.thinking);
 		} catch (err) {
 			if (input.signal?.aborted) throw err;
 			const msg = err instanceof Error ? err.message : "";
+			// If model doesn't support thinkingConfig, strip it and retry seamlessly
+			if (/thinking/i.test(msg) && body.generationConfig) {
+				delete body.generationConfig;
+				const reply = await postSse(sseUrl, { "Content-Type": "application/json" }, body, extract, extract, input.onToken, input.onThinking, input.signal);
+				return parseStructuredOutput(reply.text, input.kind === "practice" ? "quiz" : "check", reply.thinking);
+			}
 			if (/HTTP 4\d\d/.test(msg)) throw err;
 			const reply = await postJsonFallback(fallbackUrl, { "Content-Type": "application/json" }, body, extract);
-			return parseStructuredOutput(reply, input.kind === "practice" ? "quiz" : "check");
+			return parseStructuredOutput(reply.text, input.kind === "practice" ? "quiz" : "check", reply.thinking);
 		}
 	}
 
@@ -833,24 +877,27 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 		const body = { model, max_tokens: 1024, stream: true, system, messages };
 		const extractDelta = (data: Record<string, unknown>) => {
 			if (data.type === "content_block_delta") {
-				const delta = data.delta as { text?: string } | undefined;
-				return delta?.text ?? "";
+				const delta = data.delta as { type?: string; text?: string; thinking?: string } | undefined;
+				if (delta?.type === "thinking_delta" || delta?.thinking) return { thinking: delta.thinking ?? "" };
+				return { text: delta?.text ?? "" };
 			}
-			return "";
+			return { text: "" };
 		};
 		const extractNonStream = (data: Record<string, unknown>) => {
-			const content = data.content as { type?: string; text?: string }[] | undefined;
-			return content?.filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n") ?? "";
+			const content = data.content as { type?: string; text?: string; thinking?: string }[] | undefined;
+			const text = content?.filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n") ?? "";
+			const thinking = content?.filter((c) => c.type === "thinking").map((c) => c.thinking ?? "").join("\n") ?? "";
+			return { text, thinking };
 		};
 		try {
-			const reply = await postSse("https://api.anthropic.com/v1/messages", headers, body, extractDelta, extractNonStream, input.onToken, input.signal);
-			return parseStructuredOutput(reply, input.kind === "practice" ? "quiz" : "check");
+			const reply = await postSse("https://api.anthropic.com/v1/messages", headers, body, extractDelta, extractNonStream, input.onToken, input.onThinking, input.signal);
+			return parseStructuredOutput(reply.text, input.kind === "practice" ? "quiz" : "check", reply.thinking);
 		} catch (err) {
 			if (input.signal?.aborted) throw err;
 			const msg = err instanceof Error ? err.message : "";
 			if (/HTTP 4\d\d/.test(msg)) throw err;
 			const reply = await postJsonFallback("https://api.anthropic.com/v1/messages", headers, body, extractNonStream);
-			return parseStructuredOutput(reply, input.kind === "practice" ? "quiz" : "check");
+			return parseStructuredOutput(reply.text, input.kind === "practice" ? "quiz" : "check", reply.thinking);
 		}
 	}
 
@@ -887,22 +934,24 @@ export async function callAiProvider(config: ProviderConfig, input: AiTurnInput)
 
 	const body = { model, stream: true, messages };
 	const extractDelta = (data: Record<string, unknown>) => {
-		const choices = data.choices as { delta?: { content?: string } }[] | undefined;
-		return choices?.[0]?.delta?.content ?? "";
+		const choices = data.choices as { delta?: { content?: string; reasoning_content?: string; reasoning?: string } }[] | undefined;
+		const d = choices?.[0]?.delta;
+		return { text: d?.content ?? "", thinking: d?.reasoning_content ?? d?.reasoning ?? "" };
 	};
 	const extractNonStream = (data: Record<string, unknown>) => {
-		const choices = data.choices as { message?: { content?: string } }[] | undefined;
-		return choices?.[0]?.message?.content ?? "";
+		const choices = data.choices as { message?: { content?: string; reasoning_content?: string; reasoning?: string } }[] | undefined;
+		const m = choices?.[0]?.message;
+		return { text: m?.content ?? "", thinking: m?.reasoning_content ?? m?.reasoning ?? "" };
 	};
 	try {
-		const reply = await postSse(`${baseUrl}/chat/completions`, headers, body, extractDelta, extractNonStream, input.onToken, input.signal);
-		return parseStructuredOutput(reply, input.kind === "practice" ? "quiz" : "check");
+		const reply = await postSse(`${baseUrl}/chat/completions`, headers, body, extractDelta, extractNonStream, input.onToken, input.onThinking, input.signal);
+		return parseStructuredOutput(reply.text, input.kind === "practice" ? "quiz" : "check", reply.thinking);
 	} catch (err) {
 		if (input.signal?.aborted) throw err;
 		const msg = err instanceof Error ? err.message : "";
 		if (/HTTP 4\d\d/.test(msg)) throw err;
 		const reply = await postJsonFallback(`${baseUrl}/chat/completions`, headers, body, extractNonStream);
-		return parseStructuredOutput(reply, input.kind === "practice" ? "quiz" : "check");
+		return parseStructuredOutput(reply.text, input.kind === "practice" ? "quiz" : "check", reply.thinking);
 	}
 }
 

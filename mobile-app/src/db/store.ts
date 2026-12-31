@@ -28,6 +28,7 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 				answer_json TEXT,
 				plan_json TEXT,
 				thinking TEXT,
+				agent_steps_json TEXT,
 				confidence INTEGER,
 				created_at TEXT NOT NULL,
 				FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
@@ -83,10 +84,12 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN confidence INTEGER"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN answer_json TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN plan_json TEXT"); } catch { /* exists */ }
+		try { await db.execAsync("ALTER TABLE messages ADD COLUMN agent_steps_json TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE chats ADD COLUMN pinned INTEGER DEFAULT 0"); } catch { /* exists */ }
 		try {
 			await db.execAsync(`
 				CREATE INDEX IF NOT EXISTS idx_chats_pinned_updated ON chats(pinned DESC, updated_at DESC);
+				CREATE INDEX IF NOT EXISTS idx_messages_role_created ON messages(role, created_at DESC);
 				CREATE INDEX IF NOT EXISTS idx_flashcards_due ON flashcards(deleted, due_at);
 				CREATE INDEX IF NOT EXISTS idx_graph_nodes_active ON graph_nodes(deleted, created_at);
 				CREATE TABLE IF NOT EXISTS side_threads (
@@ -269,7 +272,7 @@ export async function getChatWithMessages(chatId: string): Promise<SyncChat | nu
 	if (!row) return null;
 	const msgs = await db.getAllAsync<{
 		id: string; role: string; text: string; question_json: string | null; answer_json: string | null; plan_json: string | null;
-		thinking: string | null; confidence: number | null; created_at: string;
+		thinking: string | null; agent_steps_json: string | null; confidence: number | null; created_at: string;
 	}>("SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at ASC", [chatId]);
 	return {
 		id: row.id,
@@ -285,6 +288,7 @@ export async function getChatWithMessages(chatId: string): Promise<SyncChat | nu
 			answerJson: m.answer_json ?? undefined,
 			planJson: m.plan_json ?? undefined,
 			thinking: m.thinking ?? undefined,
+			agentStepsJson: m.agent_steps_json ?? undefined,
 			confidence: typeof m.confidence === "number" ? m.confidence : undefined,
 			createdAt: m.created_at,
 		})),
@@ -333,13 +337,14 @@ export async function addMessage(
 	const id = message.id ?? makeId("msg");
 	const createdAt = message.createdAt ?? new Date().toISOString();
 	await db.runAsync(
-		"INSERT OR IGNORE INTO messages (id, chat_id, role, text, question_json, answer_json, plan_json, thinking, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT OR IGNORE INTO messages (id, chat_id, role, text, question_json, answer_json, plan_json, thinking, agent_steps_json, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		[
 			id, chatId, message.role, message.text,
 			message.questionJson ?? null,
 			message.answerJson ?? null,
 			message.planJson ?? null,
 			message.thinking ?? null,
+			message.agentStepsJson ?? null,
 			typeof message.confidence === "number" ? message.confidence : null,
 			createdAt,
 		],
@@ -353,6 +358,7 @@ export async function addMessage(
 		answerJson: message.answerJson,
 		planJson: message.planJson,
 		thinking: message.thinking,
+		agentStepsJson: message.agentStepsJson,
 		confidence: message.confidence,
 		createdAt,
 	};

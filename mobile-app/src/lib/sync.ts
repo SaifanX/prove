@@ -70,28 +70,46 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 4500
 	}
 }
 
+async function orderUrlsByReachability(urls: string[], timeoutMs = 1600): Promise<string[]> {
+	if (urls.length <= 1) return urls;
+	try {
+		const winner = await Promise.any(
+			urls.map(async (base) => {
+				const res = await fetchWithTimeout(`${base}/api/companion/ping`, { method: "GET" }, timeoutMs);
+				// Any live Prove host replies 200 or 403/401 on ping
+				if (res.status >= 500) throw new Error(`HTTP ${res.status}`);
+				return base;
+			}),
+		);
+		return [winner, ...urls.filter((u) => u !== winner)];
+	} catch {
+		return urls;
+	}
+}
+
 /**
- * Pairs with Desktop Prove using candidate URLs (Tunnel -> Tailscale -> LAN) + 6-char code,
- * stores the revocable device token securely, and immediately runs a two-way sync.
+ * Pairs with Desktop Prove (racing candidate URLs so live LAN/tunnel responds immediately)
+ * and saves the revocable device token without blocking UI on background SQLite sync.
  */
-export async function pairRemoteDesktop(
+export async function pairRemoteDesktopFast(
 	urls: string[],
 	code: string,
 	deviceName = "Prove Android",
-): Promise<{ serverUrl: string; sync: TwoWaySyncSummary }> {
+): Promise<{ serverUrl: string }> {
 	const cleanCode = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-	const candidates = [...new Set(urls.map((u) => u.trim().replace(/\/+$/, "")).filter(Boolean))];
-	if (!candidates.length) throw new Error("Enter a desktop server or tunnel URL.");
+	const rawCandidates = [...new Set(urls.map((u) => u.trim().replace(/\/+$/, "")).filter(Boolean))];
+	if (!rawCandidates.length) throw new Error("Enter a desktop server or tunnel URL.");
 	if (!cleanCode) throw new Error("Enter the 6-character pairing code.");
 
-	let lastErr = "Could not reach your computer.";
-	for (const base of candidates) {
+	const ordered = await orderUrlsByReachability(rawCandidates);
+	let lastErr = "Could not reach your computer. Make sure Desktop Prove and your phone are on the same Wi-Fi (or set a Tunnel URL).";
+	for (const base of ordered) {
 		try {
 			const pairRes = await fetchWithTimeout(`${base}/api/companion/pair`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ code: cleanCode, deviceName }),
-			});
+			}, 3000);
 			const pairData = (await pairRes.json().catch(() => ({}))) as {
 				token?: string;
 				device?: { name?: string };
@@ -111,9 +129,7 @@ export async function pairRemoteDesktop(
 				deviceName: pairData.device?.name ?? deviceName,
 				lastSyncedAt: null,
 			});
-
-			const sync = await syncWithDesktop(base, pairData.token);
-			return { serverUrl: base, sync };
+			return { serverUrl: base };
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "Network error";
 			if (/invalid|expired|disabled|rejected/i.test(msg)) throw err;
@@ -121,6 +137,20 @@ export async function pairRemoteDesktop(
 		}
 	}
 	throw new Error(lastErr);
+}
+
+/**
+ * Pairs with Desktop Prove using candidate URLs (Tunnel -> Tailscale -> LAN) + 6-char code,
+ * stores the revocable device token securely, and immediately runs a two-way sync.
+ */
+export async function pairRemoteDesktop(
+	urls: string[],
+	code: string,
+	deviceName = "Prove Android",
+): Promise<{ serverUrl: string; sync: TwoWaySyncSummary }> {
+	const { serverUrl } = await pairRemoteDesktopFast(urls, code, deviceName);
+	const sync = await syncWithDesktop(serverUrl);
+	return { serverUrl, sync };
 }
 
 /** Pairs via QR string directly (reusing candidate URLs if embedded). */

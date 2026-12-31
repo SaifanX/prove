@@ -12,6 +12,12 @@ export interface PlanBlockData {
 	steps: PlanStepNode[];
 }
 
+export interface AgentStepItem {
+	label: string;
+	detail?: string;
+	status?: "active" | "done" | "error";
+}
+
 export interface SyncMessage {
 	id: string;
 	role: "user" | "assistant";
@@ -21,6 +27,7 @@ export interface SyncMessage {
 	answerJson?: string;
 	planJson?: string;
 	thinking?: string;
+	agentStepsJson?: string;
 	confidence?: number;
 }
 
