@@ -18,6 +18,17 @@ export interface AgentStepItem {
 	status?: "active" | "done" | "error";
 }
 
+export interface ChatAttachment {
+	kind: "image" | "pdf";
+	name: string;
+	mimeType: string;
+	localUri?: string;
+	sizeBytes?: number;
+	storageId?: string;
+	remoteUrl?: string;
+	uploadStatus?: "local" | "uploading" | "uploaded" | "failed";
+}
+
 export interface SyncMessage {
 	id: string;
 	role: "user" | "assistant";
@@ -28,6 +39,7 @@ export interface SyncMessage {
 	planJson?: string;
 	thinking?: string;
 	agentStepsJson?: string;
+	attachmentJson?: string;
 	confidence?: number;
 }
 
@@ -37,6 +49,7 @@ export interface SyncChat {
 	kind: "teach" | "practice";
 	createdAt: string;
 	updatedAt: string;
+	version?: number;
 	messages: SyncMessage[];
 }
 
@@ -48,6 +61,7 @@ export interface SyncGraphNode {
 	createdAt: string;
 	updatedAt?: string;
 	deleted?: boolean;
+	version?: number;
 }
 
 export interface SyncGraphChain {
@@ -70,6 +84,15 @@ export interface SyncFlashcard {
 	lapses: number;
 	updatedAt: string;
 	deleted?: boolean;
+	version?: number;
+}
+
+export interface SyncStudyEvent {
+	id: string;
+	dateKey: string;
+	kind: "focus" | "review" | "chat";
+	minutes: number;
+	createdAt: string;
 }
 
 export interface SyncBundle {
@@ -81,6 +104,53 @@ export interface SyncBundle {
 	flashcards: SyncFlashcard[];
 	deletedChatIds?: string[];
 	deletedNodeIds?: string[];
+	studyEvents?: SyncStudyEvent[];
+	restDays?: string[];
+	restDaysUpdatedAt?: string;
+}
+
+export type SyncEntityKind = "chat" | "message" | "node" | "chain" | "flashcard" | "study_event" | "study_prefs";
+
+export interface SyncOutboxOp {
+	opId: string;
+	entityKind: SyncEntityKind;
+	entityId: string;
+	action: "upsert" | "delete" | "merge";
+	baseVersion: number;
+	payloadJson: string;
+	createdAt: string;
+	attempts: number;
+	lastError: string | null;
+	nextRetryAt: string | null;
+}
+
+export interface SyncConflictRecord {
+	id: string;
+	entityKind: "chat" | "node" | "flashcard";
+	entityId: string;
+	title: string;
+	conflictFields: string[];
+	localJson: string;
+	remoteJson: string;
+	baseJson: string;
+	createdAt: string;
+}
+
+export type SyncHealthState =
+	| "saved_local"
+	| "syncing"
+	| "synced"
+	| "offline"
+	| "failed"
+	| "conflict";
+
+export interface SyncStatusSnapshot {
+	state: SyncHealthState;
+	pendingCount: number;
+	conflictCount: number;
+	lastError: string | null;
+	lastSyncedAt: string | null;
+	label: string;
 }
 
 export interface SyncMergeResult {

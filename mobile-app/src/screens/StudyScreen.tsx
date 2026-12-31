@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import * as Notifications from "expo-notifications";
 import { Bell, Flame, Pause, Play, RotateCcw } from "lucide-react-native";
-import { getMeta, getStudyActivityDates, logStudyEvent, setMeta } from "../db/store";
+import { getMeta, getRestDays, getStudyActivityDates, logStudyEvent, setMeta, setRestDays as persistRestDays, subscribeStoreChanges } from "../db/store";
+import { scheduleCloudSync } from "../lib/convex-auth";
 import { haptic } from "../lib/haptics";
 import { WheelPicker } from "../components/WheelPicker";
 
@@ -72,15 +73,13 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 	}, []);
 
 	const refreshActivity = useCallback(async () => {
-		const [activity, restRaw, remRaw] = await Promise.all([
+		const [activity, restList, remRaw] = await Promise.all([
 			getStudyActivityDates(),
-			getMeta("rest_days"),
+			getRestDays(),
 			getMeta("reminder_config"),
 		]);
 		setDates(activity);
-		if (restRaw) {
-			try { setRestDays(JSON.parse(restRaw) as string[]); } catch { /* ignore */ }
-		}
+		setRestDays(restList);
 		if (remRaw) {
 			try {
 				const rc = JSON.parse(remRaw) as { hour?: number; minute?: number; enabled?: boolean };
@@ -90,6 +89,14 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 			} catch { /* ignore */ }
 		}
 	}, []);
+
+	useEffect(() => {
+		return subscribeStoreChanges((area) => {
+			if (area === "study" || area === "sync") {
+				void refreshActivity();
+			}
+		});
+	}, [refreshActivity]);
 
 	const logFocusSession = useCallback(async (
 		finishedPreset: TimerPreset,
@@ -113,7 +120,8 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 			dialog.toast("Break finished — ready to focus", "info");
 			return;
 		}
-		await logStudyEvent("focus");
+		await logStudyEvent("focus", Math.max(1, Math.round(resetToSec / 60)));
+		scheduleCloudSync();
 		await refreshActivity();
 		onStudyChange?.();
 		dialog.toast("Focus block logged to your streak", "success");
@@ -281,7 +289,8 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 			? restDays.filter((d) => d !== stats.todayKey)
 			: [...restDays, stats.todayKey];
 		setRestDays(next);
-		await setMeta("rest_days", JSON.stringify(next));
+		await persistRestDays(next);
+		scheduleCloudSync();
 		onStudyChange?.();
 		dialog.toast(stats.restToday ? "Rest day removed" : "Rest day active — streak protected");
 	};

@@ -10,7 +10,7 @@ import { isPluginSessionKindId } from "@/src/core";
 import { matchesSessionFilter, recordOfKind, sessionFilters, sessionKindOf, type CatalogSessionKind, type SessionFilter } from "@/components/session-kind-catalog";
 import { clearOpeningPrompt } from "@/components/opening-prompt";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { DumbbellIcon, FolderPlusIcon, MoreHorizontalIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
+import { DumbbellIcon, FolderPlusIcon, MoreHorizontalIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, UserIcon } from "lucide-react";
 import { useLongPress } from "@/components/use-long-press";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
@@ -1177,7 +1177,7 @@ function SessionsSidebarInner() {
 					{/* Settings entry (settings-app wave): same row language as
 					    New session — quiet, bottom-pinned, opens the centered
 					    dialog (also mod+, in the keyboard registry). */}
-					<div className="px-3 pb-3 pt-1">
+					<div className="flex items-center justify-between gap-1 px-3 pb-3 pt-1">
 						<Hint label="Settings" action="open-settings" side="right">
 							<button
 								type="button"
@@ -1192,6 +1192,15 @@ function SessionsSidebarInner() {
 								Settings
 							</button>
 						</Hint>
+						<Link
+							href="/user"
+							onClick={() => { if (isMobile && open) toggle(); }}
+							data-testid="user-page-entry"
+							className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						>
+							<UserIcon className="size-3" />
+							Account
+						</Link>
 					</div>
 				</div>
 

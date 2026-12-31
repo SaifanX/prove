@@ -1,16 +1,20 @@
 import { NextResponse } from "next/server";
 import { fetchMutation, fetchQuery } from "convex/nextjs";
-import { convexAuthNextjsAccessToken, isAuthenticatedNextjs } from "@/src/lib/convexAuth";
+import { convexAuthNextjsAccessToken } from "@/src/lib/convexAuth";
 import { exportSyncBundle, mergeSyncBundle } from "@/src/server";
 import type { SyncBundle } from "@/src/core/sync.ts";
 import { api } from "../../../convex/_generated/api.js";
 
 export async function GET() {
 	try {
-		const authed = await isAuthenticatedNextjs();
-		return NextResponse.json({ authenticated: authed });
+		const token = await convexAuthNextjsAccessToken();
+		if (!token) {
+			return NextResponse.json({ authenticated: false, viewer: null });
+		}
+		const viewer = await fetchQuery(api.users.getViewer, {}, { token });
+		return NextResponse.json({ authenticated: Boolean(viewer), viewer });
 	} catch {
-		return NextResponse.json({ authenticated: false });
+		return NextResponse.json({ authenticated: false, viewer: null });
 	}
 }
 
@@ -37,6 +41,7 @@ export async function POST() {
 					...(m.answerJson !== undefined ? { answerJson: m.answerJson } : {}),
 					...(m.planJson !== undefined ? { planJson: m.planJson } : {}),
 					...(m.thinking !== undefined ? { thinking: m.thinking } : {}),
+					...(m.attachmentJson !== undefined ? { attachmentJson: m.attachmentJson } : {}),
 					...(m.confidence !== undefined ? { confidence: m.confidence } : {}),
 					createdAt: m.createdAt,
 				})),
@@ -48,6 +53,7 @@ export async function POST() {
 				...(n.sessionId !== undefined ? { sessionId: n.sessionId } : {}),
 				createdAt: n.createdAt,
 				...(n.updatedAt !== undefined ? { updatedAt: n.updatedAt } : {}),
+				...(n.version !== undefined ? { version: n.version } : {}),
 				...(n.deleted !== undefined ? { deleted: n.deleted } : {}),
 			})),
 			chains: local.chains.map((ch) => ({
@@ -68,8 +74,12 @@ export async function POST() {
 				reps: f.reps,
 				lapses: f.lapses,
 				updatedAt: f.updatedAt,
+				...(f.version !== undefined ? { version: f.version } : {}),
 				...(f.deleted !== undefined ? { deleted: f.deleted } : {}),
 			})),
+			...(local.studyEvents ? { studyEvents: local.studyEvents } : {}),
+			...(local.restDays ? { restDays: local.restDays } : {}),
+			...(local.restDaysUpdatedAt ? { restDaysUpdatedAt: local.restDaysUpdatedAt } : {}),
 			deletedChatIds: local.deletedChatIds ?? [],
 			deletedNodeIds: local.deletedNodeIds ?? [],
 		};

@@ -3,234 +3,18 @@ import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-na
 import * as Clipboard from "expo-clipboard";
 import { Copy } from "lucide-react-native";
 import { haptic } from "../lib/haptics";
+import {
+	coalesceLatexProse,
+	formatLatex,
+	hasLatex,
+	normalizeLatexEscapes,
+	parseBlocks,
+	tokenizeCodeLine,
+} from "../lib/markdown-blocks";
 import { useTheme } from "../theme/themes";
 import { useDialog } from "./DialogProvider";
-import { hasLatex, KatexWebBlock } from "./KatexWebBlock";
+import { KatexWebBlock } from "./KatexWebBlock";
 import { MermaidBlock } from "./MermaidBlock";
-
-const SUPERSCRIPTS: Record<string, string> = {
-	"0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
-	"5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
-	"+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", "n": "ⁿ", "i": "ⁱ",
-};
-
-const SUBSCRIPTS: Record<string, string> = {
-	"0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄",
-	"5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
-	"+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎",
-};
-
-function mapChars(s: string, table: Record<string, string>): string {
-	return [...s].map((c) => table[c] ?? c).join("");
-}
-
-function readBraced(s: string, start: number): { content: string; end: number } | null {
-	if (s[start] !== "{") return null;
-	let depth = 0;
-	for (let i = start; i < s.length; i++) {
-		if (s[i] === "{") depth += 1;
-		else if (s[i] === "}") {
-			depth -= 1;
-			if (depth === 0) return { content: s.slice(start + 1, i), end: i + 1 };
-		}
-	}
-	return null;
-}
-
-function normalizeLatexEscapes(input: string): string {
-	return input
-		.replace(/\\\\([a-zA-Z()[\]])/g, "\\$1")
-		.replace(/\\×/g, "×")
-		.replace(/\\·/g, "·")
-		.replace(/\\÷/g, "÷")
-		.replace(/\\±/g, "±");
-}
-
-function formatLatex(input: string): string {
-	let out = normalizeLatexEscapes(input)
-		.replace(/\\text\{([^}]*)\}/g, "$1")
-		.replace(/\\mathrm\{([^}]*)\}/g, "$1")
-		.replace(/\\\(|\\\)/g, "")
-		.replace(/\\([()[\]])/g, "");
-
-	for (let pass = 0; pass < 4; pass++) {
-		const idx = out.indexOf("\\frac");
-		if (idx < 0) break;
-		const numStart = out.indexOf("{", idx + 5);
-		const num = numStart >= 0 ? readBraced(out, numStart) : null;
-		const denStart = num ? out.indexOf("{", num.end) : -1;
-		const den = denStart >= 0 ? readBraced(out, denStart) : null;
-		if (!num || !den) break;
-		out = `${out.slice(0, idx)}(${formatLatex(num.content)}) / (${formatLatex(den.content)})${out.slice(den.end)}`;
-	}
-
-	for (let pass = 0; pass < 4; pass++) {
-		const idx = out.indexOf("\\sqrt");
-		if (idx < 0) break;
-		const argStart = out.indexOf("{", idx + 5);
-		const arg = argStart >= 0 ? readBraced(out, argStart) : null;
-		if (!arg) break;
-		out = `${out.slice(0, idx)}√(${formatLatex(arg.content)})${out.slice(arg.end)}`;
-	}
-
-	return out
-		.replace(/\^\{([^}]+)\}/g, (_, g: string) => mapChars(g, SUPERSCRIPTS))
-		.replace(/\^([0-9n+-])/g, (_, g: string) => mapChars(g, SUPERSCRIPTS))
-		.replace(/_\{([^}]+)\}/g, (_, g: string) => mapChars(g, SUBSCRIPTS))
-		.replace(/_([0-9+-])/g, (_, g: string) => mapChars(g, SUBSCRIPTS))
-		.replace(/\\cdot/g, "·")
-		.replace(/\\times/g, "×")
-		.replace(/\\div/g, "÷")
-		.replace(/\\pm/g, "±")
-		.replace(/\\approx/g, "≈")
-		.replace(/\\equiv/g, "≡")
-		.replace(/\\neq|\\ne/g, "≠")
-		.replace(/\\leq|\\le/g, "≤")
-		.replace(/\\geq|\\ge/g, "≥")
-		.replace(/\\infty/g, "∞")
-		.replace(/\\rightarrow|\\to/g, "→")
-		.replace(/\\Rightarrow|\\implies/g, "⇒")
-		.replace(/\\leftrightarrow|\\iff/g, "⇔")
-		.replace(/\\forall/g, "∀")
-		.replace(/\\exists/g, "∃")
-		.replace(/\\in/g, "∈")
-		.replace(/\\notin/g, "∉")
-		.replace(/\\subset/g, "⊂")
-		.replace(/\\cup/g, "∪")
-		.replace(/\\cap/g, "∩")
-		.replace(/\\sum/g, "∑")
-		.replace(/\\prod/g, "∏")
-		.replace(/\\int/g, "∫")
-		.replace(/\\partial/g, "∂")
-		.replace(/\\nabla/g, "∇")
-		.replace(/\\alpha/g, "α")
-		.replace(/\\beta/g, "β")
-		.replace(/\\gamma/g, "γ")
-		.replace(/\\delta/g, "δ")
-		.replace(/\\Delta/g, "Δ")
-		.replace(/\\theta/g, "θ")
-		.replace(/\\lambda/g, "λ")
-		.replace(/\\mu/g, "μ")
-		.replace(/\\sigma/g, "σ")
-		.replace(/\\pi/g, "π")
-		.replace(/\\phi/g, "φ")
-		.replace(/\\omega/g, "ω")
-		.replace(/\\Omega/g, "Ω")
-		.replace(/\\left|\\right/g, "")
-		.replace(/\\([a-zA-Z]+)/g, "$1")
-		.replace(/[{}]/g, "")
-		.trim();
-}
-
-type CalloutTone = "IMPORTANT" | "NOTE" | "TIP" | "WARNING" | "CAUTION";
-
-type Block =
-	| { kind: "code"; lang: string; body: string }
-	| { kind: "math"; body: string }
-	| { kind: "hr" }
-	| { kind: "table"; headers: string[]; rows: string[][] }
-	| { kind: "callout"; tone: CalloutTone; body: string }
-	| { kind: "quote"; text: string }
-	| { kind: "heading"; level: 1 | 2 | 3; text: string }
-	| { kind: "ul"; text: string; indent: number }
-	| { kind: "ol"; marker: string; text: string; indent: number }
-	| { kind: "p"; text: string };
-
-function parseBlocks(content: string): Block[] {
-	const blocks: Block[] = [];
-	const safe = normalizeLatexEscapes(typeof content === "string" ? content : "");
-	const normalized = safe
-		.replace(/\\\[([\s\S]*?)\\\]/g, (_, m: string) => `\n$$\n${m.trim()}\n$$\n`);
-	const codeSplit = normalized.split(/```/);
-
-	for (let ci = 0; ci < codeSplit.length; ci++) {
-		const chunk = codeSplit[ci] ?? "";
-		if (ci % 2 === 1) {
-			const lines = chunk.split(/\r?\n/);
-			const first = lines[0]?.trim() ?? "";
-			const hasLang = lines.length > 1 && /^[a-z0-9_+-]+$/i.test(first);
-			blocks.push({
-				kind: "code",
-				lang: hasLang ? first : "",
-				body: (hasLang ? lines.slice(1) : lines).join("\n").trim(),
-			});
-			continue;
-		}
-		const mathSplit = chunk.split(/\$\$([\s\S]*?)\$\$/g);
-		for (let mi = 0; mi < mathSplit.length; mi++) {
-			const seg = mathSplit[mi] ?? "";
-			if (mi % 2 === 1) {
-				blocks.push({ kind: "math", body: seg.trim() });
-				continue;
-			}
-			const lines = seg.split(/\r?\n/);
-			let i = 0;
-			while (i < lines.length) {
-				const raw = lines[i] ?? "";
-				const trimmed = raw.trim();
-				if (!trimmed) {
-					i++;
-					continue;
-				}
-				if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
-					blocks.push({ kind: "hr" });
-					i++;
-					continue;
-				}
-				// Markdown table
-				if (
-					trimmed.includes("|") &&
-					i + 1 < lines.length &&
-					/^\|?[\s:|-]+\|[\s:|-]+\|?$/.test((lines[i + 1] ?? "").trim())
-				) {
-					const parseRow = (l: string) =>
-						l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
-					const headers = parseRow(trimmed);
-					i += 2;
-					const rows: string[][] = [];
-					while (i < lines.length && (lines[i] ?? "").trim().includes("|")) {
-						rows.push(parseRow(lines[i]!));
-						i++;
-					}
-					blocks.push({ kind: "table", headers, rows });
-					continue;
-				}
-
-				const leadingSpaces = raw.length - raw.trimStart().length;
-				const indent = Math.min(3, Math.floor(leadingSpaces / 2));
-
-				if (trimmed.startsWith("### ")) blocks.push({ kind: "heading", level: 3, text: trimmed.slice(4) });
-				else if (trimmed.startsWith("## ")) blocks.push({ kind: "heading", level: 2, text: trimmed.slice(3) });
-				else if (trimmed.startsWith("# ")) blocks.push({ kind: "heading", level: 1, text: trimmed.slice(2) });
-				else if (/^>\s?/.test(trimmed)) {
-					const qLines: string[] = [trimmed.replace(/^>\s?/, "")];
-					while (i + 1 < lines.length && /^>\s?/.test((lines[i + 1] ?? "").trim())) {
-						i++;
-						qLines.push((lines[i] ?? "").trim().replace(/^>\s?/, ""));
-					}
-					const firstLine = qLines[0] ?? "";
-					const calloutMatch = /^\[!(IMPORTANT|NOTE|TIP|WARNING|CAUTION)\]\s*(.*)$/i.exec(firstLine);
-					if (calloutMatch) {
-						const tone = calloutMatch[1]!.toUpperCase() as CalloutTone;
-						const rest = [calloutMatch[2], ...qLines.slice(1)].filter(Boolean).join("\n").trim();
-						blocks.push({ kind: "callout", tone, body: rest });
-					} else {
-						blocks.push({ kind: "quote", text: qLines.join(" ") });
-					}
-					i++;
-					continue;
-				} else if (/^[-*•]\s+/.test(trimmed)) blocks.push({ kind: "ul", text: trimmed.replace(/^[-*•]\s+/, ""), indent });
-				else {
-					const ol = /^(\d+\.)\s+(.*)$/.exec(trimmed);
-					if (ol) blocks.push({ kind: "ol", marker: ol[1]!, text: ol[2]!, indent });
-					else blocks.push({ kind: "p", text: trimmed });
-				}
-				i++;
-			}
-		}
-	}
-	return blocks;
-}
 
 /**
  * Safe inline parser with NO lookbehind regexes (works cleanly on all Android Hermes versions).
@@ -279,7 +63,9 @@ function renderInline(text: string, theme: ReturnType<typeof useTheme>["theme"])
 				out.push(
 					<Text
 						key={key++}
-						onPress={() => void Linking.openURL(url).catch(() => {})}
+						onPress={() => {
+							if (/^https?:\/\//i.test(url)) void Linking.openURL(url).catch(() => {});
+						}}
 						style={{ color: theme.accent, textDecorationLine: "underline" }}
 					>
 						{m[1]}
@@ -296,8 +82,7 @@ function renderInline(text: string, theme: ReturnType<typeof useTheme>["theme"])
 			);
 		} else if (tok.startsWith("$") && tok.endsWith("$")) {
 			const inner = tok.slice(1, -1).trim();
-			// Skip currency like "$5" or "$10.99" or "$5 and $10"
-			if (!inner || /^\d+(?:[.,]\d+)?$/.test(inner) || /^\d/.test(inner) && /\s/.test(inner) && !/[\\^_=+\-*/]/.test(inner)) {
+			if (!inner || /^\d+(?:[.,]\d+)?$/.test(inner) || (/^\d/.test(inner) && /\s/.test(inner) && !/[\\^_=+\-*/]/.test(inner))) {
 				out.push(<Text key={key++}>{tok}</Text>);
 			} else {
 				out.push(
@@ -334,8 +119,14 @@ export const MarkdownText = React.memo(function MarkdownText({
 }) {
 	const { theme } = useTheme();
 	const dialog = useDialog();
-	const normalizedContent = useMemo(() => normalizeLatexEscapes(typeof content === "string" ? content : ""), [content]);
-	const blocks = useMemo(() => (inlineOnly ? [] : parseBlocks(normalizedContent)), [normalizedContent, inlineOnly]);
+	const normalizedContent = useMemo(
+		() => normalizeLatexEscapes(typeof content === "string" ? content : ""),
+		[content],
+	);
+	const blocks = useMemo(
+		() => (inlineOnly ? [] : coalesceLatexProse(parseBlocks(normalizedContent))),
+		[normalizedContent, inlineOnly],
+	);
 
 	const copyBlock = useCallback(async (text: string) => {
 		try {
@@ -363,6 +154,9 @@ export const MarkdownText = React.memo(function MarkdownText({
 	return (
 		<View style={styles.root}>
 			{blocks.map((b, i) => {
+				if (b.kind === "rich_latex") {
+					return <KatexWebBlock key={i} richBlocks={b.blocks} fontSize={15} />;
+				}
 				if (b.kind === "hr") {
 					return <View key={i} style={[styles.hr, { backgroundColor: theme.hairline }]} />;
 				}
@@ -370,6 +164,7 @@ export const MarkdownText = React.memo(function MarkdownText({
 					if (b.lang.toLowerCase() === "mermaid") {
 						return <MermaidBlock key={i} code={b.body} />;
 					}
+					const lines = b.body.split(/\r?\n/);
 					return (
 						<View key={i} style={[styles.box, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
 							<View style={[styles.boxHeader, { borderBottomColor: theme.hairline }]}>
@@ -380,7 +175,33 @@ export const MarkdownText = React.memo(function MarkdownText({
 								</Pressable>
 							</View>
 							<ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.boxPad}>
-								<Text selectable style={[styles.codeText, { color: theme.code }]}>{b.body}</Text>
+								<View>
+									{lines.map((line, li) => (
+										<Text key={li} selectable style={[styles.codeText, { color: theme.code }]}>
+											{line.length === 0
+												? " "
+												: tokenizeCodeLine(line).map((tk, ti) => (
+													<Text
+														key={ti}
+														style={{
+															color:
+																tk.kind === "comment"
+																	? theme.textMuted
+																	: tk.kind === "keyword"
+																		? theme.accent
+																		: tk.kind === "string"
+																			? theme.success
+																			: tk.kind === "number"
+																				? theme.warning
+																				: theme.code,
+														}}
+													>
+														{tk.text}
+													</Text>
+												))}
+										</Text>
+									))}
+								</View>
 							</ScrollView>
 						</View>
 					);
@@ -407,17 +228,21 @@ export const MarkdownText = React.memo(function MarkdownText({
 							<View>
 								<View style={[styles.tableRow, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
 									{b.headers.map((h, hi) => (
-										<Text key={hi} selectable style={[styles.tableCell, styles.tableHeader, { color: theme.text }]}>
-											{renderInline(h, theme)}
-										</Text>
+										<View key={hi} style={styles.tableCellWrap}>
+											<Text selectable style={[styles.tableCell, styles.tableHeader, { color: theme.text }]}>
+												{renderInline(h, theme)}
+											</Text>
+										</View>
 									))}
 								</View>
 								{b.rows.map((r, ri) => (
 									<View key={ri} style={[styles.tableRow, { borderBottomColor: theme.hairline }]}>
 										{r.map((c, ci) => (
-											<Text key={ci} selectable style={[styles.tableCell, { color: theme.textMuted }]}>
-												{renderInline(c, theme)}
-											</Text>
+											<View key={ci} style={styles.tableCellWrap}>
+												<Text selectable style={[styles.tableCell, { color: theme.textMuted }]}>
+													{renderInline(c, theme)}
+												</Text>
+											</View>
 										))}
 									</View>
 								))}
@@ -527,6 +352,7 @@ const styles = StyleSheet.create({
 	mathText: { fontFamily: "monospace", fontSize: 15, lineHeight: 22 },
 	tableWrap: { borderWidth: 1, borderRadius: 8 },
 	tableRow: { flexDirection: "row", borderBottomWidth: 1 },
-	tableCell: { minWidth: 96, paddingHorizontal: 10, paddingVertical: 7, fontSize: 13 },
+	tableCellWrap: { minWidth: 104, maxWidth: 210, paddingHorizontal: 10, paddingVertical: 7 },
+	tableCell: { fontSize: 13, lineHeight: 18 },
 	tableHeader: { fontWeight: "700" },
 });

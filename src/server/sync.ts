@@ -19,6 +19,7 @@ import { stores } from "./stores.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 
 const MOBILE_FLASHCARDS_FILE = () => path.join(/* turbopackIgnore: true */ PATHS.data, "mobile-sync-flashcards.json");
+const MOBILE_STUDY_FILE = () => path.join(/* turbopackIgnore: true */ PATHS.data, "mobile-sync-study.json");
 const PLUGIN_FLASHCARDS_FILE = () => path.join(/* turbopackIgnore: true */ PATHS.data, "core-plugin-data", "flashcards", "flashcards.json");
 const TOMBSTONES_FILE = () => path.join(/* turbopackIgnore: true */ PATHS.data, "mobile-sync-tombstones.json");
 const ID_MAP_FILE = () => path.join(/* turbopackIgnore: true */ PATHS.data, "mobile-sync-id-map.json");
@@ -427,6 +428,28 @@ function writeSyncedFlashcards(cards: SyncFlashcard[]): void {
 	writeFileAtomicSync(MOBILE_FLASHCARDS_FILE(), JSON.stringify(cards, null, 2) + "\n");
 }
 
+function readSyncedStudyState(): { studyEvents: { id: string; kind: "focus" | "review" | "chat"; createdAt: string }[]; restDays: string[]; restDaysUpdatedAt?: string } {
+	try {
+		const raw = JSON.parse(fs.readFileSync(MOBILE_STUDY_FILE(), "utf8")) as {
+			studyEvents?: { id: string; kind: "focus" | "review" | "chat"; createdAt: string }[];
+			restDays?: string[];
+			restDaysUpdatedAt?: string;
+		};
+		return {
+			studyEvents: Array.isArray(raw?.studyEvents) ? raw.studyEvents : [],
+			restDays: Array.isArray(raw?.restDays) ? raw.restDays : [],
+			restDaysUpdatedAt: typeof raw?.restDaysUpdatedAt === "string" ? raw.restDaysUpdatedAt : undefined,
+		};
+	} catch {
+		return { studyEvents: [], restDays: [] };
+	}
+}
+
+function writeSyncedStudyState(state: { studyEvents: { id: string; kind: "focus" | "review" | "chat"; createdAt: string }[]; restDays: string[]; restDaysUpdatedAt?: string }): void {
+	fs.mkdirSync(PATHS.data, { recursive: true });
+	writeFileAtomicSync(MOBILE_STUDY_FILE(), JSON.stringify(state, null, 2) + "\n");
+}
+
 /** Lightweight read-only summary of synced mobile flashcards for Desktop Home. */
 export function readStudySummary(): { totalFlashcards: number; dueFlashcards: number } {
 	const now = Date.now();
@@ -491,6 +514,7 @@ export function exportSyncBundle(sinceIso?: string): SyncBundle {
 	}
 	const flashcards = [...cardMap.values()].filter((f) => filterBySince(f.updatedAt));
 
+	const syncedStudy = readSyncedStudyState();
 	return {
 		version: 1,
 		exportedAt: new Date().toISOString(),
@@ -498,6 +522,9 @@ export function exportSyncBundle(sinceIso?: string): SyncBundle {
 		nodes,
 		chains,
 		flashcards,
+		studyEvents: syncedStudy.studyEvents,
+		restDays: syncedStudy.restDays,
+		...(syncedStudy.restDaysUpdatedAt ? { restDaysUpdatedAt: syncedStudy.restDaysUpdatedAt } : {}),
 		deletedChatIds: tombstones.chats,
 		deletedNodeIds: tombstones.nodes,
 	};
@@ -620,6 +647,20 @@ export function mergeSyncBundle(bundle: SyncBundle): SyncMergeResult {
 		const all = [...cardMap.values()];
 		writeSyncedFlashcards(all);
 		upsertIntoPluginFlashcards(all);
+	}
+
+	if ((bundle.studyEvents?.length ?? 0) > 0 || (bundle.restDays?.length ?? 0) > 0) {
+		const curStudy = readSyncedStudyState();
+		const evMap = new Map(curStudy.studyEvents.map((e) => [e.id, e]));
+		for (const ev of bundle.studyEvents ?? []) {
+			if (!evMap.has(ev.id)) evMap.set(ev.id, ev);
+		}
+		const mergedRest = [...new Set([...curStudy.restDays, ...(bundle.restDays ?? [])])];
+		writeSyncedStudyState({
+			studyEvents: [...evMap.values()].slice(-1000),
+			restDays: mergedRest,
+			restDaysUpdatedAt: bundle.restDaysUpdatedAt ?? curStudy.restDaysUpdatedAt,
+		});
 	}
 
 	return {

@@ -1856,7 +1856,7 @@ export function ChatScreen({
 	return (
 		<KeyboardAvoidingView
 			style={[styles.root, { backgroundColor: theme.background }]}
-			behavior="padding"
+			behavior={Platform.OS === "ios" ? "padding" : undefined}
 			keyboardVerticalOffset={Platform.OS === "ios" ? 44 : 0}
 		>
 			{/* Gemini-style clean top header: [=] [Model Thinking ⌄]   [New] [⋮] */}

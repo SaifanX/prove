@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuthActions } from "@convex-dev/auth/react";
 import { Button } from "@/components/ui/button";
@@ -60,6 +61,14 @@ export function AccountSection() {
 						className="transition-[transform,opacity] duration-100 active:scale-[0.97]"
 					>
 						{syncing ? "Syncing…" : "Sync Now"}
+					</Button>
+					<Button
+						size="sm"
+						variant="outline"
+						asChild
+						className="transition-[transform,opacity] duration-100 active:scale-[0.97]"
+					>
+						<Link href="/user">User Page</Link>
 					</Button>
 					<Button
 						size="sm"

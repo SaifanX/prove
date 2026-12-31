@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Pencil, Plus, Search, Trash2, X } from "lucide-react-native";
-import { deleteGraphNode, listGraphChains, listGraphNodes, upsertGraphNode } from "../db/store";
+import { deleteGraphNode, listGraphChains, listGraphNodes, subscribeStoreChanges, upsertGraphNode } from "../db/store";
 import { scheduleCloudSync } from "../lib/convex-auth";
 import { useTheme } from "../theme/themes";
 import { TYPE } from "../theme/typography";
@@ -20,6 +20,7 @@ export function GraphScreen({ onGraphChange }: { onGraphChange?: () => void }) {
 	const [adding, setAdding] = useState(false);
 	const [name, setName] = useState("");
 	const [statement, setStatement] = useState("");
+	const [canvasExpanded, setCanvasExpanded] = useState(false);
 
 	const refresh = async () => {
 		setNodes(await listGraphNodes());
@@ -28,6 +29,11 @@ export function GraphScreen({ onGraphChange }: { onGraphChange?: () => void }) {
 
 	useEffect(() => {
 		void refresh();
+		return subscribeStoreChanges((area) => {
+			if (area === "graph" || area === "sync") {
+				void refresh();
+			}
+		});
 	}, []);
 
 	const filtered = useMemo(
@@ -89,6 +95,7 @@ export function GraphScreen({ onGraphChange }: { onGraphChange?: () => void }) {
 			subtitle: node.statement,
 			actions: [
 				{ label: "View details", onPress: () => setSelected(node) },
+				{ label: "Edit node", onPress: () => openEditNode(node) },
 				{ label: "Delete node", destructive: true, onPress: () => removeNode(node) },
 			],
 		});
@@ -106,27 +113,49 @@ export function GraphScreen({ onGraphChange }: { onGraphChange?: () => void }) {
 						placeholderTextColor={theme.textMuted}
 						style={[styles.searchInput, { color: theme.text }]}
 					/>
+					{query.length > 0 && (
+						<Pressable onPress={() => setQuery("")} hitSlop={8} accessibilityLabel="Clear graph search">
+							<X color={theme.textMuted} size={14} />
+						</Pressable>
+					)}
 				</View>
-				<Pressable style={[styles.addBtn, { backgroundColor: theme.primaryBg }]} onPress={() => setAdding(true)}>
+				<Pressable
+					style={[styles.addBtn, { backgroundColor: theme.primaryBg }]}
+					onPress={() => setAdding(true)}
+					accessibilityRole="button"
+					accessibilityLabel="Add knowledge graph concept"
+				>
 					<Plus color={theme.primaryFg} size={17} />
 				</Pressable>
 			</View>
 
-			{!query.trim() && (
-				<View style={[styles.canvasBox, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+			{nodes.length > 0 && (
+				<View
+					style={[
+						styles.canvasBox,
+						{ backgroundColor: theme.surface, borderColor: theme.hairline },
+						canvasExpanded && { flex: 1 },
+					]}
+				>
 					<Text style={[styles.canvasMeta, { color: theme.textMuted }]}>
-						{nodes.length} NODES · {chains.length} CHAINS
+						{query.trim()
+							? `${filtered.length}/${nodes.length} MATCHED`
+							: `${nodes.length} NODES · ${chains.length} CHAINS`}
 					</Text>
 					<InteractiveGraph
-						nodes={filtered}
+						nodes={nodes}
 						chains={chains}
 						selectedId={selected?.id}
+						highlightedIds={query.trim() ? new Set(filtered.map((n) => n.id)) : null}
 						onSelectNode={(n) => setSelected(n)}
-						height={230}
+						height={canvasExpanded ? "100%" : query.trim() ? 150 : 230}
+						expanded={canvasExpanded}
+						onToggleExpand={() => setCanvasExpanded((v) => !v)}
 					/>
 				</View>
 			)}
 
+			{!canvasExpanded && (
 			<FlatList
 				data={filtered}
 				keyExtractor={(n) => n.id}
@@ -136,6 +165,9 @@ export function GraphScreen({ onGraphChange }: { onGraphChange?: () => void }) {
 						onPress={() => setSelected(item)}
 						onLongPress={() => openNodeMenu(item)}
 						style={[styles.card, { borderBottomColor: theme.hairline }]}
+						accessibilityRole="button"
+						accessibilityLabel={`Concept ${item.name}`}
+						accessibilityHint={item.statement}
 					>
 						<Text style={[styles.cardTitle, { color: theme.text }]}>{item.name}</Text>
 						<Text style={[styles.cardBody, { color: theme.textMuted }]} numberOfLines={2}>
@@ -149,6 +181,7 @@ export function GraphScreen({ onGraphChange }: { onGraphChange?: () => void }) {
 					</Text>
 				}
 			/>
+			)}
 
 			<Modal visible={Boolean(selected)} transparent animationType="fade" onRequestClose={() => setSelected(null)}>
 				<Pressable style={styles.modalBg} onPress={() => setSelected(null)}>

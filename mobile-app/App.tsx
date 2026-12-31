@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
 	ActivityIndicator,
 	Animated,
+	AppState,
 	BackHandler,
 	Easing,
 	LayoutAnimation,
@@ -57,6 +58,7 @@ import { pingRemoteDesktop } from "./src/lib/sync";
 import {
 	convexSignOut,
 	convexSyncBundle,
+	flushPendingSyncIfDue,
 	getCloudSyncStatus,
 	isOfflineGuest,
 	loadConvexSession,
@@ -70,13 +72,15 @@ import {
 	createChat,
 	deleteChat,
 	getChatDraft,
-	getMeta,
+	getRestDays,
 	getStudyActivityDates,
 	listChats,
 	listFlashcards,
 	listGraphNodes,
 	renameChat,
 	setChatDraft,
+	subscribeStoreChanges,
+	type StoreChangeArea,
 } from "./src/db/store";
 import type { DesktopSyncConfig, SyncChat, SyncGraphNode } from "./src/types";
 
@@ -99,6 +103,12 @@ function MobileAppShell() {
 	const [authModalVisible, setAuthModalVisible] = useState(false);
 
 	const [route, setRoute] = useState<Route>("learn");
+	const [mountedTabs, setMountedTabs] = useState<Record<Tab, boolean>>({
+		learn: true,
+		graph: false,
+		cards: false,
+		study: false,
+	});
 	const [routeStack, setRouteStack] = useState<Route[]>([]);
 	const routeAnim = useRef(new Animated.Value(1)).current;
 	const [drawerOpen, setDrawerOpen] = useState(false);
@@ -107,6 +117,61 @@ function MobileAppShell() {
 	const [remoteOnline, setRemoteOnline] = useState(false);
 	const [pairModalOpen, setPairModalOpen] = useState(false);
 	const settingsBackRef = useRef<(() => boolean) | null>(null);
+	const TAB_ORDER: Tab[] = ["learn", "graph", "cards", "study"];
+	const swipeRouteRef = useRef<Route>(route);
+	swipeRouteRef.current = route;
+	const swipeX = useRef(new Animated.Value(0)).current;
+	const tabSwipePan = useRef(
+		PanResponder.create({
+			onMoveShouldSetPanResponderCapture: (evt, g) => {
+				const r = swipeRouteRef.current;
+				const isPrimary = r === "learn" || r === "cards" || r === "study";
+				if (!isPrimary || drawerOpenRef.current) return false;
+				// Yield left-edge swipe right to edgePan for smooth 1:1 drawer pull
+				if (evt.nativeEvent.pageX < 36 && g.dx > 0) return false;
+				return Math.abs(g.dx) > 20 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5;
+			},
+			onPanResponderMove: (_, g) => {
+				const r = swipeRouteRef.current;
+				if (r !== "learn" && r !== "cards" && r !== "study") return;
+				const idx = TAB_ORDER.indexOf(r);
+				const atLeftEdge = idx === 0 && g.dx > 0;
+				const atRightEdge = idx === TAB_ORDER.length - 1 && g.dx < 0;
+				const damped = atLeftEdge || atRightEdge ? g.dx * 0.22 : Math.max(-140, Math.min(140, g.dx * 0.55));
+				swipeX.setValue(damped);
+			},
+			onPanResponderRelease: (_, g) => {
+				const r = swipeRouteRef.current;
+				if (r === "learn" || r === "cards" || r === "study") {
+					const idx = TAB_ORDER.indexOf(r);
+					const goNext = (g.dx < -55 || g.vx < -0.5) && idx < TAB_ORDER.length - 1;
+					const goPrev = (g.dx > 55 || g.vx > 0.5) && idx > 0;
+					if (goNext) {
+						haptic.select();
+						const next = TAB_ORDER[idx + 1]!;
+						setRoute(next);
+						setMountedTabs((prev) => (prev[next] ? prev : { ...prev, [next]: true }));
+						swipeX.setValue(46);
+						Animated.spring(swipeX, { toValue: 0, useNativeDriver: true, damping: 24, stiffness: 280, mass: 0.85 }).start();
+						return;
+					}
+					if (goPrev) {
+						haptic.select();
+						const prevTab = TAB_ORDER[idx - 1]!;
+						setRoute(prevTab);
+						setMountedTabs((prev) => (prev[prevTab] ? prev : { ...prev, [prevTab]: true }));
+						swipeX.setValue(-46);
+						Animated.spring(swipeX, { toValue: 0, useNativeDriver: true, damping: 24, stiffness: 280, mass: 0.85 }).start();
+						return;
+					}
+				}
+				Animated.spring(swipeX, { toValue: 0, useNativeDriver: true, damping: 22, stiffness: 260 }).start();
+			},
+			onPanResponderTerminate: () => {
+				Animated.spring(swipeX, { toValue: 0, useNativeDriver: true, damping: 22, stiffness: 260 }).start();
+			},
+		}),
+	).current;
 
 	const DRAWER_WIDTH = 284;
 	const drawerX = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
@@ -221,24 +286,7 @@ function MobileAppShell() {
 		}, 300);
 	};
 
-	const refreshAll = useCallback(async () => {
-		const [loadedChats, loadedNodes, loadedCards, dates, restRaw] = await Promise.all([
-			listChats(),
-			listGraphNodes(),
-			listFlashcards(),
-			getStudyActivityDates(),
-			getMeta("rest_days"),
-		]);
-		setChats(loadedChats);
-		setNodeCount(loadedNodes.length);
-		const nowMs = Date.now();
-		setDueCardsCount(loadedCards.filter((c) => Date.parse(c.dueAt) <= nowMs).length);
-
-		// Include rest_days so Home streak ALWAYS matches StudyScreen streak
-		let restDays: string[] = [];
-		try {
-			if (restRaw) restDays = JSON.parse(restRaw) as string[];
-		} catch { /* ignore */ }
+	const computeStreak = useCallback((dates: string[], restDays: string[]) => {
 		const restSet = new Set(restDays);
 		const activeDays = new Set(
 			dates
@@ -256,12 +304,69 @@ function MobileAppShell() {
 			if (active) count += 1;
 			else break;
 		}
-		setStreak(count);
+		return count;
 	}, []);
+
+	const refreshArea = useCallback(async (area: StoreChangeArea | "all") => {
+		if (area === "all") {
+			const [loadedChats, loadedNodes, loadedCards, dates, restDays] = await Promise.all([
+				listChats(),
+				listGraphNodes(),
+				listFlashcards(),
+				getStudyActivityDates(),
+				getRestDays(),
+			]);
+			setChats(loadedChats);
+			setNodeCount(loadedNodes.length);
+			const nowMs = Date.now();
+			setDueCardsCount(loadedCards.filter((c) => Date.parse(c.dueAt) <= nowMs).length);
+			setStreak(computeStreak(dates, restDays));
+			return;
+		}
+		if (area === "chats") {
+			setChats(await listChats());
+			return;
+		}
+		if (area === "graph") {
+			setNodeCount((await listGraphNodes()).length);
+			return;
+		}
+		if (area === "flashcards") {
+			const cards = await listFlashcards();
+			const nowMs = Date.now();
+			setDueCardsCount(cards.filter((c) => Date.parse(c.dueAt) <= nowMs).length);
+			return;
+		}
+		if (area === "study" || area === "messages") {
+			const [dates, restDays] = await Promise.all([getStudyActivityDates(), getRestDays()]);
+			setStreak(computeStreak(dates, restDays));
+		}
+	}, [computeStreak]);
+
+	const refreshAll = useCallback(async () => {
+		await refreshArea("all");
+	}, [refreshArea]);
 
 	useEffect(() => {
 		void refreshAll();
-	}, [refreshAll]);
+		const pending = new Set<StoreChangeArea>();
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const unsub = subscribeStoreChanges((area) => {
+			if (area === "sync") return;
+			pending.add(area);
+			if (timer) return;
+			timer = setTimeout(() => {
+				const todo = Array.from(pending);
+				pending.clear();
+				timer = null;
+				for (const a of todo) void refreshArea(a);
+			}, 120);
+		});
+		return () => {
+			unsub();
+			if (timer) clearTimeout(timer);
+		};
+	}, [refreshAll, refreshArea]);
 
 	const refreshRemoteStatus = useCallback(async () => {
 		const cfg = await loadSyncConfig();
@@ -290,7 +395,7 @@ function MobileAppShell() {
 		})();
 	}, []);
 
-	// Single-fire silent auto-sync on app launch when signed in
+	// Single-fire silent auto-sync on app launch + flush outbox on AppState foreground return
 	useEffect(() => {
 		if (!authReady || !session || didAutoSyncRef.current) return;
 		didAutoSyncRef.current = true;
@@ -301,10 +406,20 @@ function MobileAppShell() {
 				if (res.pulledChats > 0 || res.pulledNodes > 0 || res.pulledCards > 0) {
 					dialog.toast(`Synced ↓${res.pulledChats}/${res.pulledNodes}/${res.pulledCards}`, "success");
 				}
-			} catch { /* offline: stay quiet */ }
+			} catch { /* offline: outbox preserved */ }
 		})();
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [authReady, session]);
+
+	useEffect(() => {
+		if (!session) return;
+		const sub = AppState.addEventListener("change", (next) => {
+			if (next === "active") {
+				void flushPendingSyncIfDue();
+			}
+		});
+		return () => sub.remove();
+	}, [session]);
 
 	const handleAuthenticated = async (next: ConvexSession) => {
 		setSession(next);
@@ -362,8 +477,15 @@ function MobileAppShell() {
 		return () => sub.remove();
 	}, [graphSheetOpen, practicePickerOpen, drawerOpen, closeDrawer, popRoute]);
 
+	useEffect(() => {
+		if (route === "graph" || route === "cards" || route === "study" || route === "learn") {
+			setMountedTabs((prev) => (prev[route] ? prev : { ...prev, [route]: true }));
+		}
+	}, [route]);
+
 	const goTab = (tab: Tab) => {
 		haptic.select();
+		setMountedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
 		setRouteStack((s) => (route === tab ? s : [...s.slice(-15), route]));
 		setRoute(tab);
 		if (drawerOpen) closeDrawer();
@@ -516,11 +638,11 @@ function MobileAppShell() {
 
 	const edgePan = useRef(
 		PanResponder.create({
-			onMoveShouldSetPanResponder: (evt, g) =>
+			onMoveShouldSetPanResponderCapture: (evt, g) =>
 				!drawerOpenRef.current &&
 				evt.nativeEvent.pageX < 36 &&
 				g.dx > 12 &&
-				Math.abs(g.dy) < 35,
+				Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
 			onPanResponderGrant: () => {
 				if (routeRef.current !== "settings") {
 					setDrawerOpen(true);
@@ -668,13 +790,15 @@ function MobileAppShell() {
 				</View>
 			)}
 
-			{/* Main Content */}
+			{/* Main Content — primary tabs & active chat stay mounted to preserve scroll/filters/zoom */}
 			<Animated.View
+				{...tabSwipePan.panHandlers}
 				style={[
 					styles.body,
 					{
 						opacity: routeAnim,
 						transform: [
+							{ translateX: swipeX },
 							{
 								translateY: routeAnim.interpolate({
 									inputRange: [0, 1],
@@ -685,175 +809,188 @@ function MobileAppShell() {
 					},
 				]}
 			>
-				{route === "chat" ? (
-					<ChatScreen
-						chatId={activeChatId}
-						draftKind={draftKind}
-						onCreated={(newId) => setActiveChatId(newId)}
-						onTitleChange={() => void refreshAll()}
-						onOpenSettings={() => pushRoute("settings")}
-						onOpenDrawer={openDrawer}
-						onOpenGraph={() => setGraphSheetOpen(true)}
-						onNewChat={() => void openNewSession("teach")}
-						onDeleted={() => {
-							setActiveChatId(null);
-							setRoute("learn");
-							setRouteStack([]);
-						}}
-					/>
-				) : route === "graph" ? (
-					<GraphScreen onGraphChange={() => void refreshAll()} />
-				) : route === "cards" ? (
-					<FlashcardsScreen onCardsChange={() => void refreshAll()} />
-				) : route === "study" ? (
-					<StudyScreen onStudyChange={() => void refreshAll()} />
-				) : route === "settings" ? (
-					<SettingsScreen
-						session={session}
-						backHandlerRef={settingsBackRef}
-						onSynced={() => void refreshAll()}
-						onSignOut={() => void handleSignOut()}
-						onRequestAuth={() => setAuthModalVisible(true)}
-						onExitSettings={exitSettingsRoute}
-						onOpenRemote={() => setRoute("remote")}
-						onOpenPairModal={() => setPairModalOpen(true)}
-						onRemoteChanged={() => void refreshRemoteStatus()}
-					/>
-				) : (
-					/* Editorial, single-action Learn screen (no 3-card dashboard shell) */
-					<View style={{ flex: 1 }}>
-						<ScrollView style={{ flex: 1 }} contentContainerStyle={styles.launchpad} keyboardShouldPersistTaps="handled">
-							{/* Quiet monospace status line instead of 3 equal stat boxes */}
-							<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>
-								{`${streak}D STREAK  ·  ${nodeCount} NODES  ·  ${dueCardsCount} DUE`}
-							</Text>
+				{(route === "chat" || activeChatId !== null) && (
+					<View style={[styles.tabLayer, route === "chat" ? styles.tabVisible : styles.tabHidden]}>
+						<ChatScreen
+							chatId={activeChatId}
+							draftKind={draftKind}
+							onCreated={(newId) => setActiveChatId(newId)}
+							onTitleChange={() => void refreshArea("chats")}
+							onOpenSettings={() => pushRoute("settings")}
+							onOpenDrawer={openDrawer}
+							onOpenGraph={() => setGraphSheetOpen(true)}
+							onNewChat={() => void openNewSession("teach")}
+							onDeleted={() => {
+								setActiveChatId(null);
+								setRoute("learn");
+								setRouteStack([]);
+							}}
+						/>
+					</View>
+				)}
+				{mountedTabs.graph && (
+					<View style={[styles.tabLayer, route === "graph" ? styles.tabVisible : styles.tabHidden]}>
+						<GraphScreen />
+					</View>
+				)}
+				{mountedTabs.cards && (
+					<View style={[styles.tabLayer, route === "cards" ? styles.tabVisible : styles.tabHidden]}>
+						<FlashcardsScreen />
+					</View>
+				)}
+				{mountedTabs.study && (
+					<View style={[styles.tabLayer, route === "study" ? styles.tabVisible : styles.tabHidden]}>
+						<StudyScreen />
+					</View>
+				)}
+				{route === "settings" && (
+					<View style={[styles.tabLayer, styles.tabVisible]}>
+						<SettingsScreen
+							session={session}
+							backHandlerRef={settingsBackRef}
+							onSynced={() => void refreshAll()}
+							onSignOut={() => void handleSignOut()}
+							onRequestAuth={() => setAuthModalVisible(true)}
+							onExitSettings={exitSettingsRoute}
+							onOpenRemote={() => setRoute("remote")}
+							onOpenPairModal={() => setPairModalOpen(true)}
+							onRemoteChanged={() => void refreshRemoteStatus()}
+						/>
+					</View>
+				)}
+				{/* Editorial, single-action Learn screen (preserved across tab switches) */}
+				<View style={[styles.tabLayer, route === "learn" ? styles.tabVisible : styles.tabHidden]}>
+					<ScrollView style={{ flex: 1 }} contentContainerStyle={styles.launchpad} keyboardShouldPersistTaps="handled">
+						{/* Quiet monospace status line instead of 3 equal stat boxes */}
+						<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>
+							{`${streak}D STREAK  ·  ${nodeCount} NODES  ·  ${dueCardsCount} DUE`}
+						</Text>
 
-							{/* Single primary next action in poster-scale serif */}
-							<View style={styles.heroBlock}>
-								<Text style={[TYPE.hero, { color: theme.text }]}>
-									{dueCardsCount > 0
-										? `${dueCardsCount} card${dueCardsCount === 1 ? "" : "s"} due now.`
-										: lastChat
-											? lastChat.title
-											: "Start a lesson."}
-								</Text>
-								<View style={styles.heroActions}>
-									{dueCardsCount > 0 ? (
-										<Pressable
-											onPress={() => goTab("cards")}
-											style={[styles.primaryAction, { backgroundColor: theme.primaryBg }]}
-										>
-											<Layers color={theme.primaryFg} size={15} />
-											<Text style={[styles.primaryActionText, { color: theme.primaryFg }]}>Review due</Text>
-										</Pressable>
-									) : lastChat ? (
-										<Pressable
-											onPress={() => {
-												setActiveChatId(lastChat.id);
-												setRoute("chat");
-											}}
-											style={[styles.primaryAction, { backgroundColor: theme.primaryBg }]}
-										>
-											<MessageSquare color={theme.primaryFg} size={15} />
-											<Text style={[styles.primaryActionText, { color: theme.primaryFg }]}>Resume</Text>
-										</Pressable>
-									) : null}
+						{/* Single primary next action in poster-scale serif */}
+						<View style={styles.heroBlock}>
+							<Text style={[TYPE.hero, { color: theme.text }]}>
+								{dueCardsCount > 0
+									? `${dueCardsCount} card${dueCardsCount === 1 ? "" : "s"} due now.`
+									: lastChat
+										? lastChat.title
+										: "Start a lesson."}
+							</Text>
+							<View style={styles.heroActions}>
+								{dueCardsCount > 0 ? (
 									<Pressable
-										onPress={() => void openNewSession("teach")}
+										onPress={() => goTab("cards")}
+										style={[styles.primaryAction, { backgroundColor: theme.primaryBg }]}
+									>
+										<Layers color={theme.primaryFg} size={15} />
+										<Text style={[styles.primaryActionText, { color: theme.primaryFg }]}>Review due</Text>
+									</Pressable>
+								) : lastChat ? (
+									<Pressable
+										onPress={() => {
+											setActiveChatId(lastChat.id);
+											setRoute("chat");
+										}}
+										style={[styles.primaryAction, { backgroundColor: theme.primaryBg }]}
+									>
+										<MessageSquare color={theme.primaryFg} size={15} />
+										<Text style={[styles.primaryActionText, { color: theme.primaryFg }]}>Resume</Text>
+									</Pressable>
+								) : null}
+								<Pressable
+									onPress={() => void openNewSession("teach")}
+									style={[
+										styles.secondaryAction,
+										{
+											backgroundColor: dueCardsCount === 0 && !lastChat ? theme.primaryBg : "transparent",
+											borderColor: theme.border,
+										},
+									]}
+								>
+									<Plus color={dueCardsCount === 0 && !lastChat ? theme.primaryFg : theme.text} size={15} />
+									<Text
 										style={[
-											styles.secondaryAction,
-											{
-												backgroundColor: dueCardsCount === 0 && !lastChat ? theme.primaryBg : "transparent",
-												borderColor: theme.border,
-											},
+											styles.primaryActionText,
+											{ color: dueCardsCount === 0 && !lastChat ? theme.primaryFg : theme.text },
 										]}
 									>
-										<Plus color={dueCardsCount === 0 && !lastChat ? theme.primaryFg : theme.text} size={15} />
-										<Text
-											style={[
-												styles.primaryActionText,
-												{ color: dueCardsCount === 0 && !lastChat ? theme.primaryFg : theme.text },
-											]}
-										>
-											Teach
-										</Text>
-									</Pressable>
-									<Pressable
-										onPress={() => void startPracticeFlow()}
-										style={[styles.secondaryAction, { borderColor: theme.border }]}
-									>
-										<Dumbbell color={theme.textMuted} size={14} />
-										<Text style={[styles.primaryActionText, { color: theme.textMuted }]}>Practice</Text>
-									</Pressable>
-								</View>
-							</View>
-
-							{/* Hairline-separated sessions list (no card boxes) */}
-							<View style={[styles.sectionHeader, { borderBottomColor: theme.hairline }]}>
-								<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>RECENT</Text>
-								{chats.length > 6 && (
-									<Pressable onPress={openDrawer}>
-										<Text style={[TYPE.monoMeta, { color: theme.textMuted }]}>ALL ({chats.length})</Text>
-									</Pressable>
-								)}
-							</View>
-
-							{recentChats.length === 0 ? (
-								<Text style={[styles.emptyText, { color: theme.textMuted, textAlign: "left", marginTop: 12 }]}>
-									No sessions yet — ask something below or sign in to sync.
-								</Text>
-							) : (
-								<View>
-									{recentChats.map((c) => (
-										<Pressable
-											key={c.id}
-											onPress={() => {
-												setActiveChatId(c.id);
-												setRoute("chat");
-											}}
-											onLongPress={() => openSessionMenu(c)}
-											style={[styles.recentRow, { borderBottomColor: theme.hairline }]}
-										>
-											<View style={{ flex: 1 }}>
-												<Text style={[styles.recentTitle, { color: theme.text }]} numberOfLines={1}>
-													{c.title}
-												</Text>
-												<Text style={[TYPE.monoMeta, { color: theme.textMuted, marginTop: 2 }]}>
-													{c.kind === "practice" ? "PRACTICE" : "TEACH"} · {new Date(c.updatedAt).toLocaleDateString()}
-												</Text>
-											</View>
-											<Pressable onPress={() => openSessionMenu(c)} hitSlop={8}>
-												<MoreHorizontal color={theme.textMuted} size={16} />
-											</Pressable>
-										</Pressable>
-									))}
-								</View>
-							)}
-						</ScrollView>
-
-						{/* Bottom-docked thumb-zone prompt composer */}
-						<View style={[styles.homeComposerWrap, { borderTopColor: theme.hairline, backgroundColor: theme.background }]}>
-							<View style={[styles.promptCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-								<TextInput
-									value={homePrompt}
-									onChangeText={updateHomePrompt}
-									placeholder="Ask anything to start a lesson…"
-									placeholderTextColor={theme.textMuted}
-									onSubmitEditing={() => {
-										if (homePrompt.trim()) void openNewSession("teach", homePrompt);
-									}}
-									style={[styles.promptInput, { color: theme.text }]}
-								/>
+										Teach
+									</Text>
+								</Pressable>
 								<Pressable
-									onPress={() => void openNewSession("teach", homePrompt)}
-									style={[styles.promptSend, { backgroundColor: homePrompt.trim() ? theme.primaryBg : theme.hairline }]}
+									onPress={() => void startPracticeFlow()}
+									style={[styles.secondaryAction, { borderColor: theme.border }]}
 								>
-									<ArrowUp color={homePrompt.trim() ? theme.primaryFg : theme.textMuted} size={16} />
+									<Dumbbell color={theme.textMuted} size={14} />
+									<Text style={[styles.primaryActionText, { color: theme.textMuted }]}>Practice</Text>
 								</Pressable>
 							</View>
 						</View>
+
+						{/* Hairline-separated sessions list (no card boxes) */}
+						<View style={[styles.sectionHeader, { borderBottomColor: theme.hairline }]}>
+							<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>RECENT</Text>
+							{chats.length > 6 && (
+								<Pressable onPress={openDrawer}>
+									<Text style={[TYPE.monoMeta, { color: theme.textMuted }]}>ALL ({chats.length})</Text>
+								</Pressable>
+							)}
+						</View>
+
+						{recentChats.length === 0 ? (
+							<Text style={[styles.emptyText, { color: theme.textMuted, textAlign: "left", marginTop: 12 }]}>
+								No sessions yet — ask something below or sign in to sync.
+							</Text>
+						) : (
+							<View>
+								{recentChats.map((c) => (
+									<Pressable
+										key={c.id}
+										onPress={() => {
+											setActiveChatId(c.id);
+											setRoute("chat");
+										}}
+										onLongPress={() => openSessionMenu(c)}
+										style={[styles.recentRow, { borderBottomColor: theme.hairline }]}
+									>
+										<View style={{ flex: 1 }}>
+											<Text style={[styles.recentTitle, { color: theme.text }]} numberOfLines={1}>
+												{c.title}
+											</Text>
+											<Text style={[TYPE.monoMeta, { color: theme.textMuted, marginTop: 2 }]}>
+												{c.kind === "practice" ? "PRACTICE" : "TEACH"} · {new Date(c.updatedAt).toLocaleDateString()}
+											</Text>
+										</View>
+										<Pressable onPress={() => openSessionMenu(c)} hitSlop={8}>
+											<MoreHorizontal color={theme.textMuted} size={16} />
+										</Pressable>
+									</Pressable>
+								))}
+							</View>
+						)}
+					</ScrollView>
+
+					{/* Bottom-docked thumb-zone prompt composer */}
+					<View style={[styles.homeComposerWrap, { borderTopColor: theme.hairline, backgroundColor: theme.background }]}>
+						<View style={[styles.promptCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+							<TextInput
+								value={homePrompt}
+								onChangeText={updateHomePrompt}
+								placeholder="Ask anything to start a lesson…"
+								placeholderTextColor={theme.textMuted}
+								onSubmitEditing={() => {
+									if (homePrompt.trim()) void openNewSession("teach", homePrompt);
+								}}
+								style={[styles.promptInput, { color: theme.text }]}
+							/>
+							<Pressable
+								onPress={() => void openNewSession("teach", homePrompt)}
+								style={[styles.promptSend, { backgroundColor: homePrompt.trim() ? theme.primaryBg : theme.hairline }]}
+							>
+								<ArrowUp color={homePrompt.trim() ? theme.primaryFg : theme.textMuted} size={16} />
+							</Pressable>
+						</View>
 					</View>
-				)}
+				</View>
 			</Animated.View>
 
 			{/* Thumb-Friendly 4-Tab Bottom Bar */}
@@ -1079,6 +1216,12 @@ function MobileAppShell() {
 							{session && (
 								<Pressable
 									onPress={() => {
+										if (cloudSync.state === "conflict") {
+											setRoute("settings");
+											closeDrawer();
+											dialog.toast("Open Account settings to resolve sync conflicts", "info");
+											return;
+										}
 										void convexSyncBundle()
 											.then(() => refreshAll())
 											.catch((err) => dialog.toast(err instanceof Error ? err.message : "Sync failed", "error"));
@@ -1092,22 +1235,16 @@ function MobileAppShell() {
 												backgroundColor:
 													cloudSync.state === "failed"
 														? theme.error
-														: cloudSync.state === "pending" || cloudSync.state === "syncing"
+														: cloudSync.state === "conflict" || cloudSync.state === "offline" || cloudSync.state === "saved_local" || cloudSync.state === "syncing"
 															? theme.warning
 															: theme.success,
 											},
 										]}
 									/>
 									<Text style={{ fontSize: 11, color: theme.textMuted, flex: 1 }} numberOfLines={1}>
-										{cloudSync.state === "syncing"
-											? "Cloud sync · Syncing…"
-											: cloudSync.state === "pending"
-												? "Cloud sync · Pending changes"
-												: cloudSync.state === "failed"
-													? "Cloud sync · Failed (tap to retry)"
-													: cloudSync.lastSyncedAt
-														? `Cloud synced · ${new Date(cloudSync.lastSyncedAt).toLocaleTimeString()}`
-														: "Cloud sync ready"}
+										{cloudSync.state === "synced" && cloudSync.lastSyncedAt
+											? `Synced · ${new Date(cloudSync.lastSyncedAt).toLocaleTimeString()}`
+											: cloudSync.label}
 									</Text>
 								</Pressable>
 							)}
@@ -1133,6 +1270,9 @@ export default function App() {
 
 const styles = StyleSheet.create({
 	root: { flex: 1 },
+	tabLayer: { flex: 1 },
+	tabVisible: { display: "flex" },
+	tabHidden: { display: "none" },
 	topBar: { height: 52, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 10, borderBottomWidth: 1 },
 	iconBtn: { width: 34, height: 34, borderRadius: 8, alignItems: "center", justifyContent: "center" },
 	topTitle: { flex: 1, fontFamily: FONT.display, fontSize: 18, fontWeight: "600" },

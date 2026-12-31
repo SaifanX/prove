@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState } from "react";
 import { Animated, PanResponder, Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, G, Line, Text as SvgText } from "react-native-svg";
-import { Minus, Plus, RotateCcw } from "lucide-react-native";
+import { Maximize2, Minimize2, Minus, Plus, RotateCcw } from "lucide-react-native";
 import { useTheme } from "../theme/themes";
 import type { SyncGraphChain, SyncGraphNode } from "../types";
 
@@ -14,14 +14,20 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 	nodes,
 	chains,
 	selectedId,
+	highlightedIds,
 	onSelectNode,
 	height = 240,
+	expanded,
+	onToggleExpand,
 }: {
 	nodes: readonly SyncGraphNode[];
 	chains: readonly SyncGraphChain[];
 	selectedId?: string | null;
+	highlightedIds?: ReadonlySet<string> | null;
 	onSelectNode?: (node: SyncGraphNode) => void;
 	height?: number | "100%";
+	expanded?: boolean;
+	onToggleExpand?: () => void;
 }) {
 	const { theme } = useTheme();
 	const [view, setView] = useState({ x: 0, y: 0, zoom: 1 });
@@ -169,8 +175,20 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 	const vbY = 200 - vbH / 2 - view.y;
 	const inv = 1 / Math.sqrt(view.zoom);
 
+	const [showHint, setShowHint] = useState(true);
+
+	const fitAll = () => {
+		setView({ x: 0, y: 0, zoom: 1 });
+		setShowHint(false);
+	};
+
 	return (
-		<View style={[styles.wrap, height === "100%" ? { flex: 1 } : { height }]} {...panResponder.panHandlers}>
+		<View
+			style={[styles.wrap, height === "100%" ? { flex: 1 } : { height }]}
+			accessible={false}
+			accessibilityLabel={`Knowledge graph with ${nodes.length} concepts and ${chains.length} connections`}
+			{...panResponder.panHandlers}
+		>
 			<Animated.View style={[StyleSheet.absoluteFill, { transform: panDelta.getTranslateTransform() }]}>
 				<Svg width="100%" height="100%" viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}>
 				<G>
@@ -196,21 +214,34 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 					{nodes.map((n) => {
 						const pt = coords.get(n.id)!;
 						const active = selectedId === n.id;
+						const hasFilter = highlightedIds && highlightedIds.size > 0;
+						const matched = !hasFilter || highlightedIds.has(n.id);
 						return (
-							<G key={n.id} onPress={() => onSelectNode?.(n)}>
+							<G
+								key={n.id}
+								onPress={() => {
+									setShowHint(false);
+									onSelectNode?.(n);
+								}}
+								accessibilityRole="button"
+								accessibilityLabel={`Concept ${n.name}`}
+								accessibilityHint={n.statement}
+							>
 								{/* Invisible 22px thumb-friendly hit target */}
 								<Circle cx={pt.x} cy={pt.y} r={22 * inv} fill="transparent" />
 								<Circle
 									cx={pt.x}
 									cy={pt.y}
-									r={(active ? 9 : 6.5) * inv}
-									fill={active ? theme.primaryBg : theme.textMuted}
+									r={(active ? 9.5 : matched && hasFilter ? 8 : 6.5) * inv}
+									fill={active ? theme.primaryBg : matched && hasFilter ? theme.accent : theme.textMuted}
+									opacity={matched ? 1 : 0.25}
 								/>
 								<SvgText
 									x={pt.x}
 									y={pt.y + 18 * inv}
 									fontSize={9.5 * inv}
-									fill={active ? theme.text : theme.textMuted}
+									fill={active ? theme.text : matched && hasFilter ? theme.text : theme.textMuted}
+									opacity={matched ? 1 : 0.3}
 									textAnchor="middle"
 								>
 									{n.name.slice(0, 16)}
@@ -222,14 +253,55 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 				</Svg>
 			</Animated.View>
 
+			{showHint && nodes.length > 0 && (
+				<Text style={[styles.hintLabel, { color: theme.textMuted }]} pointerEvents="none">
+					Drag to pan · Pinch to zoom · Tap node
+				</Text>
+			)}
+
 			<View style={[styles.controls, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
-				<Pressable onPress={() => setView((v) => ({ ...v, zoom: Math.min(3.5, v.zoom * 1.3) }))} style={styles.ctrlBtn} hitSlop={6}>
+				{onToggleExpand && (
+					<Pressable
+						onPress={onToggleExpand}
+						style={styles.ctrlBtn}
+						hitSlop={6}
+						accessibilityRole="button"
+						accessibilityLabel={expanded ? "Collapse graph" : "Expand graph full screen"}
+					>
+						{expanded ? <Minimize2 color={theme.text} size={13} /> : <Maximize2 color={theme.text} size={13} />}
+					</Pressable>
+				)}
+				<Pressable
+					onPress={() => {
+						setShowHint(false);
+						setView((v) => ({ ...v, zoom: Math.min(3.5, v.zoom * 1.3) }));
+					}}
+					style={styles.ctrlBtn}
+					hitSlop={6}
+					accessibilityRole="button"
+					accessibilityLabel="Zoom in graph"
+				>
 					<Plus color={theme.text} size={13} />
 				</Pressable>
-				<Pressable onPress={() => setView((v) => ({ ...v, zoom: Math.max(0.4, v.zoom / 1.3) }))} style={styles.ctrlBtn} hitSlop={6}>
+				<Pressable
+					onPress={() => {
+						setShowHint(false);
+						setView((v) => ({ ...v, zoom: Math.max(0.4, v.zoom / 1.3) }));
+					}}
+					style={styles.ctrlBtn}
+					hitSlop={6}
+					accessibilityRole="button"
+					accessibilityLabel="Zoom out graph"
+				>
 					<Minus color={theme.text} size={13} />
 				</Pressable>
-				<Pressable onPress={() => setView({ x: 0, y: 0, zoom: 1 })} style={styles.ctrlBtn} hitSlop={6}>
+				<Pressable
+					onPress={fitAll}
+					style={styles.ctrlBtn}
+					hitSlop={6}
+					accessibilityRole="button"
+					accessibilityLabel="Reset and fit graph view"
+				>
 					<RotateCcw color={theme.textMuted} size={12} />
 				</Pressable>
 				<Text style={[styles.zoomText, { color: theme.textMuted }]}>{Math.round(view.zoom * 100)}%</Text>
@@ -240,6 +312,13 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 
 const styles = StyleSheet.create({
 	wrap: { position: "relative", overflow: "hidden" },
+	hintLabel: {
+		position: "absolute",
+		bottom: 12,
+		left: 12,
+		fontSize: 10,
+		opacity: 0.78,
+	},
 	controls: {
 		position: "absolute",
 		right: 10,

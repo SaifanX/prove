@@ -1533,7 +1533,23 @@ export function GraphView({
 				<div ref={containerRef} className="relative h-full w-full">
 					{/* THE single canvas: every layer (hulls, edges, nodes, both
 					    label systems, hover) draws into it, once per frame. */}
-					<canvas ref={canvasRef} className="block h-full w-full touch-none" />
+					<canvas
+						ref={canvasRef}
+						role="img"
+						tabIndex={0}
+						aria-label={
+							snapshot
+								? `Knowledge graph with ${snapshot.nodes.length} concepts and ${snapshot.chains.length} chains. Press Enter to open keyboard table view.`
+								: "Knowledge graph"
+						}
+						onKeyDown={(e) => {
+							if (e.key === "Enter" || e.key === " ") {
+								e.preventDefault();
+								setChainsOpen(true);
+							}
+						}}
+						className="block h-full w-full touch-none outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					/>
 					{/* The context menu's anchor: a zero-size point at the
 					    right-click position (canvas-relative == container-relative,
 					    the canvas fills this div). */}

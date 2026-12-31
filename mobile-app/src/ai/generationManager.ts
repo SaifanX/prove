@@ -5,9 +5,10 @@ import {
 	renameChat,
 	upsertGraphNode,
 } from "../db/store";
+import { parseAttachmentJson, readAttachmentBase64 } from "../lib/attachments";
 import { scheduleCloudSync } from "../lib/convex-auth";
 import { loadProviderConfig } from "../lib/secure-config";
-import type { AgentStepItem, SyncChat, SyncGraphNode, SyncMessage } from "../types";
+import type { AgentStepItem, ChatAttachment, SyncChat, SyncGraphNode, SyncMessage } from "../types";
 import { callAiProvider, getActiveModelLabel } from "./providers";
 import { buildToolContext } from "./tools";
 
@@ -37,6 +38,7 @@ export interface RunTurnParams {
 	imageMime?: string;
 	pdfBase64?: string;
 	pdfName?: string;
+	attachment?: ChatAttachment | null;
 	/** True for new user prompt; false for Regenerate and Retry so prompt never duplicates. */
 	persistUserMessage: boolean;
 	/** When regenerating an existing assistant turn, remove old assistant message before saving replacement. */
@@ -149,12 +151,13 @@ export async function startChatRun(params: RunTurnParams): Promise<{
 
 		if (params.persistUserMessage) {
 			const cleanText =
-				userText || (params.pdfName ? `[PDF: ${params.pdfName}]` : "[Attached image]");
+				userText || (params.attachment?.name ? `[${params.attachment.kind === "pdf" ? "PDF" : "Image"}: ${params.attachment.name}]` : params.pdfName ? `[PDF: ${params.pdfName}]` : "[Attached image]");
 			const userMsg = await addMessage(chatId, {
 				role: "user",
 				text: cleanText,
 				thinking,
 				confidence,
+				attachmentJson: params.attachment ? JSON.stringify(params.attachment) : undefined,
 			});
 			const loaded = await getChatWithMessages(chatId);
 			if (loaded) {
@@ -176,6 +179,33 @@ export async function startChatRun(params: RunTurnParams): Promise<{
 			? latestChat.messages.slice(0, -1)
 			: [];
 
+		// Recover persisted attachment bytes automatically for Retry / Regenerate flows
+		let resolvedImageBase64 = params.imageBase64;
+		let resolvedImageMime = params.imageMime;
+		let resolvedPdfBase64 = params.pdfBase64;
+		let resolvedPdfName = params.pdfName;
+		if (!resolvedImageBase64 && !resolvedPdfBase64) {
+			const lastUser = latestChat?.messages
+				.slice()
+				.reverse()
+				.find((m) => m.role === "user");
+			const persistedAtt = params.attachment ?? parseAttachmentJson(lastUser?.attachmentJson);
+			if (persistedAtt) {
+				const b64 = await readAttachmentBase64(persistedAtt);
+				if (b64) {
+					if (persistedAtt.kind === "pdf") {
+						resolvedPdfBase64 = b64;
+						resolvedPdfName = persistedAtt.name;
+					} else {
+						resolvedImageBase64 = b64;
+						resolvedImageMime = persistedAtt.mimeType;
+					}
+				} else if (persistedAtt.kind === "pdf") {
+					resolvedPdfName = persistedAtt.name;
+				}
+			}
+		}
+
 		update({
 			liveSteps: [{ label: "Gathering study context", detail: "Clock, telemetry & memory", status: "active" }],
 		});
@@ -196,8 +226,8 @@ export async function startChatRun(params: RunTurnParams): Promise<{
 			steps.push({ label: "Live web search", detail: `${trace.usedWeb} result${trace.usedWeb === 1 ? "" : "s"}`, status: "done" });
 			params.onToast?.(`Used ${trace.usedWeb} web search results`, "info");
 		}
-		if (params.pdfName) steps.push({ label: "PDF attachment", detail: params.pdfName, status: "done" });
-		if (params.imageBase64) steps.push({ label: "Image attachment", detail: "Vision input", status: "done" });
+		if (resolvedPdfName) steps.push({ label: "PDF attachment", detail: resolvedPdfName, status: "done" });
+		if (resolvedImageBase64) steps.push({ label: "Image attachment", detail: "Vision input", status: "done" });
 
 		const usedParts: string[] = [];
 		if (trace.activeSkill) usedParts.push(`Skill: ${trace.activeSkill}`);
@@ -214,10 +244,10 @@ export async function startChatRun(params: RunTurnParams): Promise<{
 			kind,
 			history: historyForModel,
 			userText: promptWithReasoning,
-			imageBase64: params.imageBase64,
-			imageMime: params.imageMime,
-			pdfBase64: params.pdfBase64,
-			pdfName: params.pdfName,
+			imageBase64: resolvedImageBase64,
+			imageMime: resolvedImageMime,
+			pdfBase64: resolvedPdfBase64,
+			pdfName: resolvedPdfName,
 			toolContext,
 			onToken: (partial) => update({ streamingText: partial }),
 			onThinking: (thought) => update({ streamingThinking: thought }),

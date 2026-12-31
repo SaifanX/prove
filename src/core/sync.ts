@@ -3,6 +3,12 @@
  * standalone mobile app (`mobile-app/`). Pure, browser-safe, zero IO.
  */
 
+export interface SyncStudyEvent {
+	id: string;
+	kind: "focus" | "review" | "chat";
+	createdAt: string;
+}
+
 export interface SyncMessage {
 	id: string;
 	role: "user" | "assistant";
@@ -16,6 +22,8 @@ export interface SyncMessage {
 	planJson?: string;
 	/** Optional learner thinking or confidence captured on question answers. */
 	thinking?: string;
+	/** Optional durable attachment metadata. */
+	attachmentJson?: string;
 	confidence?: number;
 }
 
@@ -25,6 +33,7 @@ export interface SyncChat {
 	kind: "teach" | "practice";
 	createdAt: string;
 	updatedAt: string;
+	version?: number;
 	messages: SyncMessage[];
 }
 
@@ -35,6 +44,7 @@ export interface SyncGraphNode {
 	sessionId?: string;
 	createdAt: string;
 	updatedAt?: string;
+	version?: number;
 	deleted?: boolean;
 }
 
@@ -57,6 +67,7 @@ export interface SyncFlashcard {
 	reps: number;
 	lapses: number;
 	updatedAt: string;
+	version?: number;
 	deleted?: boolean;
 }
 
@@ -67,6 +78,9 @@ export interface SyncBundle {
 	nodes: SyncGraphNode[];
 	chains: SyncGraphChain[];
 	flashcards: SyncFlashcard[];
+	studyEvents?: SyncStudyEvent[];
+	restDays?: string[];
+	restDaysUpdatedAt?: string;
 	deletedChatIds?: string[];
 	deletedNodeIds?: string[];
 }

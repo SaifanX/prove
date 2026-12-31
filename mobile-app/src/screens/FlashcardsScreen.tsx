@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Animated, FlatList, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Plus, Search, Trash2, X } from "lucide-react-native";
-import { deleteFlashcard, listFlashcards, makeId, saveFlashcard } from "../db/store";
+import { deleteFlashcard, listFlashcards, makeId, saveFlashcard, subscribeStoreChanges } from "../db/store";
 import { scheduleCloudSync } from "../lib/convex-auth";
 import { formatInterval, isLeech, reviewFlashcard, type Rating } from "../lib/fsrs";
 import { haptic } from "../lib/haptics";
@@ -37,6 +37,11 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 
 	useEffect(() => {
 		void refresh();
+		return subscribeStoreChanges((area) => {
+			if (area === "flashcards" || area === "sync") {
+				void listFlashcards().then(setCards).catch(() => {});
+			}
+		});
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
 

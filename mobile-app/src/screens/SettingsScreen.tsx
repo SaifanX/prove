@@ -27,7 +27,16 @@ import {
 	Waypoints,
 	XCircle,
 } from "lucide-react-native";
-import { getCalibrationStats, getTotalUsageStats, type CalibrationStats, type UsageStats } from "../db/store";
+import {
+	getCalibrationStats,
+	getTotalUsageStats,
+	listSyncConflicts,
+	resolveSyncConflict,
+	subscribeStoreChanges,
+	type CalibrationStats,
+	type UsageStats,
+} from "../db/store";
+import type { SyncConflictRecord } from "../types";
 import {
 	DEFAULT_AGENT_CONFIG,
 	DEFAULT_PROVIDER_CONFIG,
@@ -128,6 +137,8 @@ export function SettingsScreen({
 	const [availableModels, setAvailableModels] = useState<string[]>([]);
 	const [usage, setUsage] = useState<UsageStats | null>(null);
 	const [calibration, setCalibration] = useState<CalibrationStats | null>(null);
+	const [conflicts, setConflicts] = useState<SyncConflictRecord[]>([]);
+	const [resolvingConflictId, setResolvingConflictId] = useState<string | null>(null);
 	const [perms, setPerms] = useState<{ notif: string; camera: string; media: string }>({
 		notif: "unknown",
 		camera: "unknown",
@@ -162,6 +173,7 @@ export function SettingsScreen({
 			}
 			setUsage(await getTotalUsageStats());
 			setCalibration(await getCalibrationStats());
+			setConflicts(await listSyncConflicts());
 			await refreshPerms();
 		})();
 	}, []);
@@ -292,11 +304,20 @@ export function SettingsScreen({
 		}
 	};
 
+	useEffect(() => {
+		return subscribeStoreChanges((area) => {
+			if (area === "sync") {
+				void listSyncConflicts().then(setConflicts).catch(() => {});
+			}
+		});
+	}, []);
+
 	const runSync = async () => {
 		setSyncing(true);
 		try {
 			const res = await convexSyncBundle();
 			setLastSync(res.syncedAt);
+			setConflicts(await listSyncConflicts());
 			onSynced?.();
 			dialog.toast(
 				`Synced ↑${res.pushedChats}/${res.pushedNodes}/${res.pushedCards} ↓${res.pulledChats}/${res.pulledNodes}/${res.pulledCards}`,
@@ -306,6 +327,26 @@ export function SettingsScreen({
 			dialog.toast(err instanceof Error ? err.message : "Could not sync to cloud", "error");
 		} finally {
 			setSyncing(false);
+		}
+	};
+
+	const handleResolveConflict = async (
+		conflict: SyncConflictRecord,
+		resolution: "keep_local" | "keep_remote" | "merge_both",
+	) => {
+		setResolvingConflictId(conflict.id);
+		try {
+			await resolveSyncConflict(conflict.id, resolution);
+			setConflicts(await listSyncConflicts());
+			onSynced?.();
+			if (resolution !== "keep_remote") {
+				await convexSyncBundle().catch(() => {});
+			}
+			dialog.toast("Conflict resolved", "success");
+		} catch (err) {
+			dialog.toast(err instanceof Error ? err.message : "Could not resolve conflict", "error");
+		} finally {
+			setResolvingConflictId(null);
 		}
 	};
 
@@ -1020,7 +1061,58 @@ export function SettingsScreen({
 						</Pressable>
 					)}
 
-					{/* Big SYNC bar at bottom with explicit live status */}
+					{/* Big SYNC bar at bottom with explicit 6-state live status + Conflict Resolver */}
+					{conflicts.length > 0 && (
+						<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.warning, borderWidth: 1, marginTop: 12 }]}>
+							<Text style={[styles.groupLabel, { color: theme.warning }]}>
+								CONFLICTS DETECTED ({conflicts.length})
+							</Text>
+							<Text style={[styles.hint, { color: theme.textMuted }]}>
+								Same fields were edited offline on two devices. Pick which version to keep or merge both:
+							</Text>
+							{conflicts.map((c) => (
+								<View
+									key={c.id}
+									style={{
+										borderTopWidth: 1,
+										borderTopColor: theme.hairline,
+										paddingTop: 10,
+										gap: 6,
+									}}
+								>
+									<Text style={{ color: theme.text, fontSize: 13, fontWeight: "700" }}>
+										{c.entityKind.toUpperCase()} · {c.title}
+									</Text>
+									<Text style={{ color: theme.textMuted, fontSize: 11 }}>
+										Changed fields: {c.conflictFields.join(", ")}
+									</Text>
+									<View style={styles.btnRow}>
+										<Pressable
+											onPress={() => void handleResolveConflict(c, "keep_local")}
+											disabled={resolvingConflictId === c.id}
+											style={[styles.secondaryBtn, { flex: 1, borderColor: theme.border }]}
+										>
+											<Text style={{ color: theme.text, fontSize: 11, fontWeight: "600" }}>Keep Local</Text>
+										</Pressable>
+										<Pressable
+											onPress={() => void handleResolveConflict(c, "keep_remote")}
+											disabled={resolvingConflictId === c.id}
+											style={[styles.secondaryBtn, { flex: 1, borderColor: theme.border }]}
+										>
+											<Text style={{ color: theme.text, fontSize: 11, fontWeight: "600" }}>Keep Cloud</Text>
+										</Pressable>
+										<Pressable
+											onPress={() => void handleResolveConflict(c, "merge_both")}
+											disabled={resolvingConflictId === c.id}
+											style={[styles.primaryBtn, { flex: 1, backgroundColor: theme.primaryBg, paddingVertical: 8 }]}
+										>
+											<Text style={{ color: theme.primaryFg, fontSize: 11, fontWeight: "700" }}>Merge Both</Text>
+										</Pressable>
+									</View>
+								</View>
+							))}
+						</View>
+					)}
 					{session && (
 						<View style={{ gap: 6, marginTop: 12 }}>
 							<Pressable
@@ -1036,9 +1128,11 @@ export function SettingsScreen({
 								<Text style={{ color: theme.primaryFg, fontWeight: "700", fontSize: 15, letterSpacing: 0.6 }}>
 									{syncing || cloudStatus.state === "syncing"
 										? "SYNCING…"
-										: cloudStatus.state === "failed"
+										: cloudStatus.state === "failed" || cloudStatus.state === "offline"
 											? "RETRY SYNC"
-											: "SYNC"}
+											: cloudStatus.state === "conflict"
+												? "RESOLVE CONFLICTS ABOVE"
+												: "SYNC"}
 								</Text>
 							</Pressable>
 							<Text
@@ -1046,25 +1140,23 @@ export function SettingsScreen({
 									styles.meta,
 									{
 										color:
-											cloudStatus.state === "failed"
-												? theme.error
-												: cloudStatus.state === "pending"
-													? theme.warning
-													: theme.textMuted,
+											cloudStatus.state === "conflict"
+												? theme.warning
+												: cloudStatus.state === "failed"
+													? theme.error
+													: cloudStatus.state === "offline" || cloudStatus.state === "saved_local"
+														? theme.warning
+														: theme.textMuted,
 										textAlign: "center",
 									},
 								]}
 							>
-								{cloudStatus.state === "failed"
-									? `Pending changes (${cloudStatus.lastError ?? "offline"})`
-									: cloudStatus.state === "pending"
-										? "Pending changes queued to sync…"
-										: cloudStatus.lastSyncedAt || lastSync
-											? `Synced · Last synced ${new Date(cloudStatus.lastSyncedAt ?? lastSync!).toLocaleTimeString()}`
-											: "Not synced yet"}
+								{cloudStatus.state === "synced" && (cloudStatus.lastSyncedAt || lastSync)
+									? `Synced · Last synced ${new Date(cloudStatus.lastSyncedAt ?? lastSync!).toLocaleTimeString()}`
+									: cloudStatus.label}
 							</Text>
 							<Text style={[styles.meta, { color: theme.textMuted, textAlign: "center" }]}>
-								Chats, Knowledge Graph &amp; Flashcards sync · Focus timer stays device-local
+								Chats, Knowledge Graph, Flashcards &amp; Study activity sync cross-device
 							</Text>
 						</View>
 					)}

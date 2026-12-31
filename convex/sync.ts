@@ -1,4 +1,4 @@
-import { mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 
@@ -9,12 +9,14 @@ export const pullBundle = query({
 		const userId = await getAuthUserId(ctx);
 		if (!userId) throw new Error("Unauthenticated");
 
-		const [chats, messages, nodes, chains, flashcards] = await Promise.all([
+		const [chats, messages, nodes, chains, flashcards, studyEvents, studyPref] = await Promise.all([
 			ctx.db.query("chats").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
 			ctx.db.query("messages").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
 			ctx.db.query("graphNodes").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
 			ctx.db.query("graphChains").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
 			ctx.db.query("flashcards").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
+			ctx.db.query("studyEvents").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
+			ctx.db.query("studyPreferences").withIndex("by_user", (q) => q.eq("userId", userId)).first(),
 		]);
 
 		const msgsByChat = new Map<string, typeof messages>();
@@ -35,6 +37,7 @@ export const pullBundle = query({
 					kind: c.kind,
 					createdAt: c.createdAt,
 					updatedAt: c.updatedAt,
+					version: c.version ?? 1,
 					messages: (msgsByChat.get(c.chatId) ?? [])
 						.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
 						.map((m) => ({
@@ -45,6 +48,7 @@ export const pullBundle = query({
 							answerJson: m.answerJson,
 							planJson: m.planJson,
 							thinking: m.thinking,
+							attachmentJson: m.attachmentJson,
 							confidence: m.confidence,
 							createdAt: m.createdAt,
 						})),
@@ -58,6 +62,7 @@ export const pullBundle = query({
 					sessionId: n.sessionId,
 					createdAt: n.createdAt,
 					updatedAt: n.updatedAt ?? n.createdAt,
+					version: n.version ?? 1,
 				})),
 			chains: chains.map((ch) => ({
 				id: ch.chainId,
@@ -77,8 +82,16 @@ export const pullBundle = query({
 				reps: f.reps,
 				lapses: f.lapses,
 				updatedAt: f.updatedAt,
+				version: f.version ?? 1,
 				deleted: f.deleted,
 			})),
+			studyEvents: studyEvents.map((e) => ({
+				id: e.eventId,
+				kind: e.kind,
+				createdAt: e.createdAt,
+			})),
+			restDays: studyPref?.restDays ?? [],
+			restDaysUpdatedAt: studyPref?.updatedAt,
 			deletedChatIds: chats.filter((c) => c.deleted).map((c) => c.chatId),
 			deletedNodeIds: nodes.filter((n) => n.deleted).map((n) => n.nodeId),
 		};
@@ -88,6 +101,7 @@ export const pullBundle = query({
 /** Idempotent upsert/merge scoped strictly to the signed-in user. */
 export const pushBundle = mutation({
 	args: {
+		opIds: v.optional(v.array(v.string())),
 		chats: v.array(
 			v.object({
 				id: v.string(),
@@ -95,6 +109,7 @@ export const pushBundle = mutation({
 				kind: v.union(v.literal("teach"), v.literal("practice")),
 				createdAt: v.string(),
 				updatedAt: v.string(),
+				version: v.optional(v.number()),
 				messages: v.array(
 					v.object({
 						id: v.string(),
@@ -104,6 +119,7 @@ export const pushBundle = mutation({
 						answerJson: v.optional(v.string()),
 						planJson: v.optional(v.string()),
 						thinking: v.optional(v.string()),
+						attachmentJson: v.optional(v.string()),
 						confidence: v.optional(v.number()),
 						createdAt: v.string(),
 					}),
@@ -118,6 +134,7 @@ export const pushBundle = mutation({
 				sessionId: v.optional(v.string()),
 				createdAt: v.string(),
 				updatedAt: v.optional(v.string()),
+				version: v.optional(v.number()),
 				deleted: v.optional(v.boolean()),
 			}),
 		),
@@ -142,15 +159,40 @@ export const pushBundle = mutation({
 				reps: v.number(),
 				lapses: v.number(),
 				updatedAt: v.string(),
+				version: v.optional(v.number()),
 				deleted: v.optional(v.boolean()),
 			}),
 		),
+		studyEvents: v.optional(
+			v.array(
+				v.object({
+					id: v.string(),
+					kind: v.union(v.literal("focus"), v.literal("review"), v.literal("chat")),
+					createdAt: v.string(),
+				}),
+			),
+		),
+		restDays: v.optional(v.array(v.string())),
+		restDaysUpdatedAt: v.optional(v.string()),
 		deletedChatIds: v.optional(v.array(v.string())),
 		deletedNodeIds: v.optional(v.array(v.string())),
 	},
 	handler: async (ctx, args) => {
 		const userId = await getAuthUserId(ctx);
 		if (!userId) throw new Error("Unauthenticated");
+
+		const nowIso = new Date().toISOString();
+		const acknowledgedOpIds: string[] = [];
+		for (const opId of args.opIds ?? []) {
+			const seen = await ctx.db
+				.query("syncOps")
+				.withIndex("by_user_opId", (q) => q.eq("userId", userId).eq("opId", opId))
+				.unique();
+			if (!seen) {
+				await ctx.db.insert("syncOps", { userId, opId, processedAt: nowIso });
+			}
+			acknowledgedOpIds.push(opId);
+		}
 
 		const delChats = new Set(args.deletedChatIds ?? []);
 		const delNodes = new Set(args.deletedNodeIds ?? []);
@@ -167,7 +209,7 @@ export const pushBundle = mutation({
 				.query("graphNodes")
 				.withIndex("by_user_nodeId", (q) => q.eq("userId", userId).eq("nodeId", id))
 				.unique();
-			if (row) await ctx.db.patch(row._id, { deleted: true });
+			if (row) await ctx.db.patch(row._id, { deleted: true, updatedAt: nowIso });
 		}
 
 		let chatsMerged = 0;
@@ -185,11 +227,16 @@ export const pushBundle = mutation({
 					kind: chat.kind,
 					createdAt: chat.createdAt,
 					updatedAt: chat.updatedAt,
+					version: chat.version ?? 1,
 					deleted: false,
 				});
 				chatsMerged += 1;
 			} else if (!existing.deleted && Date.parse(chat.updatedAt) > Date.parse(existing.updatedAt)) {
-				await ctx.db.patch(existing._id, { title: chat.title, updatedAt: chat.updatedAt });
+				await ctx.db.patch(existing._id, {
+					title: chat.title,
+					updatedAt: chat.updatedAt,
+					version: Math.max(existing.version ?? 1, chat.version ?? 1),
+				});
 			}
 			for (const msg of chat.messages) {
 				const found = await ctx.db
@@ -207,14 +254,18 @@ export const pushBundle = mutation({
 						answerJson: msg.answerJson,
 						planJson: msg.planJson,
 						thinking: msg.thinking,
+						attachmentJson: msg.attachmentJson,
 						confidence: msg.confidence,
 						createdAt: msg.createdAt,
 					});
 				} else {
-					const patch: { planJson?: string; answerJson?: string } = {};
+					const patch: { planJson?: string; answerJson?: string; attachmentJson?: string } = {};
 					if (msg.planJson && !found.planJson) patch.planJson = msg.planJson;
 					if (msg.answerJson && !found.answerJson) patch.answerJson = msg.answerJson;
-					if (patch.planJson || patch.answerJson) {
+					if (msg.attachmentJson && (!found.attachmentJson || (msg.attachmentJson.includes("storageId") && !found.attachmentJson.includes("storageId")))) {
+						patch.attachmentJson = msg.attachmentJson;
+					}
+					if (patch.planJson || patch.answerJson || patch.attachmentJson) {
 						await ctx.db.patch(found._id, patch);
 					}
 				}
@@ -238,16 +289,23 @@ export const pushBundle = mutation({
 					sessionId: node.sessionId,
 					createdAt: node.createdAt,
 					updatedAt: node.updatedAt ?? node.createdAt,
+					version: node.version ?? 1,
 					deleted: false,
 				});
 				nodesMerged += 1;
 			} else if (!existing.deleted) {
 				const existingTs = Date.parse(existing.updatedAt ?? existing.createdAt) || 0;
-				if (incomingTs > existingTs && (existing.name !== node.name || existing.statement !== node.statement)) {
+				const incomingVer = node.version ?? 1;
+				const existingVer = existing.version ?? 1;
+				if (
+					(incomingVer > existingVer || incomingTs > existingTs) &&
+					(existing.name !== node.name || existing.statement !== node.statement)
+				) {
 					await ctx.db.patch(existing._id, {
 						name: node.name,
 						statement: node.statement,
 						updatedAt: node.updatedAt ?? node.createdAt,
+						version: Math.max(existingVer, incomingVer),
 					});
 					nodesMerged += 1;
 				}
@@ -290,10 +348,11 @@ export const pushBundle = mutation({
 					reps: card.reps,
 					lapses: card.lapses,
 					updatedAt: card.updatedAt,
+					version: card.version ?? 1,
 					deleted: card.deleted === true,
 				});
 				flashcardsMerged += 1;
-			} else if (Date.parse(card.updatedAt) > Date.parse(existing.updatedAt)) {
+			} else if (Date.parse(card.updatedAt) > Date.parse(existing.updatedAt) || (card.version ?? 1) > (existing.version ?? 1)) {
 				await ctx.db.patch(existing._id, {
 					deck: card.deck,
 					front: card.front,
@@ -304,12 +363,112 @@ export const pushBundle = mutation({
 					reps: card.reps,
 					lapses: card.lapses,
 					updatedAt: card.updatedAt,
+					version: Math.max(existing.version ?? 1, card.version ?? 1),
 					deleted: card.deleted === true,
 				});
 				flashcardsMerged += 1;
 			}
 		}
 
-		return { ok: true, syncedAt: new Date().toISOString(), chatsMerged, nodesMerged, flashcardsMerged };
+		for (const ev of args.studyEvents ?? []) {
+			const existingEv = await ctx.db
+				.query("studyEvents")
+				.withIndex("by_user_eventId", (q) => q.eq("userId", userId).eq("eventId", ev.id))
+				.unique();
+			if (!existingEv) {
+				await ctx.db.insert("studyEvents", {
+					userId,
+					eventId: ev.id,
+					kind: ev.kind,
+					createdAt: ev.createdAt,
+				});
+			}
+		}
+
+		if (args.restDays !== undefined) {
+			const pref = await ctx.db.query("studyPreferences").withIndex("by_user", (q) => q.eq("userId", userId)).first();
+			if (!pref) {
+				await ctx.db.insert("studyPreferences", {
+					userId,
+					restDays: [...new Set(args.restDays)],
+					updatedAt: args.restDaysUpdatedAt ?? nowIso,
+				});
+			} else {
+				const incomingPrefTs = Date.parse(args.restDaysUpdatedAt ?? "") || 0;
+				const existingPrefTs = Date.parse(pref.updatedAt) || 0;
+				const mergedRest = incomingPrefTs >= existingPrefTs
+					? [...new Set(args.restDays)]
+					: [...new Set([...pref.restDays, ...args.restDays])];
+				await ctx.db.patch(pref._id, {
+					restDays: mergedRest,
+					updatedAt: incomingPrefTs >= existingPrefTs ? (args.restDaysUpdatedAt ?? nowIso) : pref.updatedAt,
+				});
+			}
+		}
+
+		return {
+			ok: true,
+			syncedAt: nowIso,
+			acknowledgedOpIds,
+			chatsMerged,
+			nodesMerged,
+			flashcardsMerged,
+		};
+	},
+});
+
+/** Generate a short-lived Convex File Storage upload URL for the authenticated user. */
+export const generateUploadUrl = mutation({
+	args: {},
+	handler: async (ctx) => {
+		const userId = await getAuthUserId(ctx);
+		if (!userId) throw new Error("Unauthenticated");
+		return await ctx.storage.generateUploadUrl();
+	},
+});
+
+/** Resolve a Convex File Storage ID to a temporary download URL for the authenticated user. */
+export const getStorageUrl = query({
+	args: { storageId: v.id("_storage") },
+	handler: async (ctx, args) => {
+		const userId = await getAuthUserId(ctx);
+		if (!userId) throw new Error("Unauthenticated");
+		return await ctx.storage.getUrl(args.storageId);
+	},
+});
+
+/** Wipe all test data across all accounts and tables (for resetting dev environment). */
+export const wipeAllTestData = internalMutation({
+	args: {},
+	handler: async (ctx) => {
+		const tables = [
+			"chats",
+			"messages",
+			"graphNodes",
+			"graphChains",
+			"flashcards",
+			"studyEvents",
+			"studyPreferences",
+			"syncOps",
+			"users",
+			"authSessions",
+			"authAccounts",
+			"authRefreshTokens",
+			"authVerificationCodes",
+			"authRateLimits",
+		] as const;
+		const counts: Record<string, number> = {};
+		for (const table of tables) {
+			try {
+				const rows = await (ctx.db.query(table as "chats") as any).collect();
+				for (const row of rows) {
+					await ctx.db.delete(row._id);
+				}
+				counts[table] = rows.length;
+			} catch {
+				counts[table] = 0;
+			}
+		}
+		return { ok: true, deleted: counts };
 	},
 });

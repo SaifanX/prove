@@ -11,6 +11,7 @@ export default defineSchema({
 		kind: v.union(v.literal("teach"), v.literal("practice")),
 		createdAt: v.string(),
 		updatedAt: v.string(),
+		version: v.optional(v.number()),
 		deleted: v.boolean(),
 	})
 		.index("by_user", ["userId"])
@@ -26,6 +27,7 @@ export default defineSchema({
 		planJson: v.optional(v.string()),
 		answerJson: v.optional(v.string()),
 		thinking: v.optional(v.string()),
+		attachmentJson: v.optional(v.string()),
 		confidence: v.optional(v.number()),
 		createdAt: v.string(),
 	})
@@ -41,6 +43,7 @@ export default defineSchema({
 		sessionId: v.optional(v.string()),
 		createdAt: v.string(),
 		updatedAt: v.optional(v.string()),
+		version: v.optional(v.number()),
 		deleted: v.boolean(),
 	})
 		.index("by_user", ["userId"])
@@ -69,8 +72,31 @@ export default defineSchema({
 		reps: v.number(),
 		lapses: v.number(),
 		updatedAt: v.string(),
+		version: v.optional(v.number()),
 		deleted: v.boolean(),
 	})
 		.index("by_user", ["userId"])
 		.index("by_user_cardId", ["userId", "cardId"]),
+
+	studyEvents: defineTable({
+		userId: v.id("users"),
+		eventId: v.string(),
+		kind: v.union(v.literal("focus"), v.literal("review"), v.literal("chat")),
+		createdAt: v.string(),
+	})
+		.index("by_user", ["userId"])
+		.index("by_user_eventId", ["userId", "eventId"]),
+
+	studyPreferences: defineTable({
+		userId: v.id("users"),
+		restDays: v.array(v.string()),
+		updatedAt: v.string(),
+	}).index("by_user", ["userId"]),
+
+	syncOps: defineTable({
+		userId: v.id("users"),
+		opId: v.string(),
+		processedAt: v.string(),
+	})
+		.index("by_user_opId", ["userId", "opId"]),
 });

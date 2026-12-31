@@ -1,6 +1,18 @@
 import * as SecureStore from "expo-secure-store";
-import { exportLocalBundle, mergeRemoteBundle } from "../db/store";
-import type { SyncBundle } from "../types";
+import * as FileSystemLegacy from "expo-file-system/legacy";
+import { cacheDownloadedAttachment, parseAttachmentJson } from "./attachments";
+import type { ChatAttachment } from "../types";
+import {
+	acknowledgeSyncOps,
+	exportLocalBundle,
+	getPendingSyncCount,
+	getSyncConflictCount,
+	listPendingSyncOps,
+	markSyncOpsFailed,
+	mergeRemoteBundle,
+	subscribeStoreChanges,
+} from "../db/store";
+import type { SyncBundle, SyncHealthState } from "../types";
 
 export const CONVEX_URL = "https://reminiscent-tortoise-198.convex.cloud";
 
@@ -324,10 +336,13 @@ export async function getValidAccessToken(forceRefresh = false): Promise<string 
 	return refreshPromise;
 }
 
-export type CloudSyncState = "synced" | "syncing" | "pending" | "failed";
+export type CloudSyncState = SyncHealthState;
 
 export interface CloudSyncSnapshot {
 	state: CloudSyncState;
+	pendingCount: number;
+	conflictCount: number;
+	label: string;
 	lastSyncedAt: string | null;
 	lastError: string | null;
 	retryAttempt: number;
@@ -337,15 +352,101 @@ type SyncStatusListener = (snapshot: CloudSyncSnapshot) => void;
 const syncStatusListeners = new Set<SyncStatusListener>();
 let syncSnapshot: CloudSyncSnapshot = {
 	state: "synced",
+	pendingCount: 0,
+	conflictCount: 0,
+	label: "Synced",
 	lastSyncedAt: null,
 	lastError: null,
 	retryAttempt: 0,
 };
 
+function computeSyncLabel(state: CloudSyncState, pendingCount: number, conflictCount: number, lastError: string | null): string {
+	switch (state) {
+		case "conflict":
+			return `Conflict detected — ${conflictCount} item${conflictCount === 1 ? "" : "s"} need attention`;
+		case "syncing":
+			return "Syncing…";
+		case "offline":
+			return pendingCount > 0 ? `Offline — ${pendingCount} change${pendingCount === 1 ? "" : "s"} queued` : "Offline";
+		case "failed":
+			return `Sync failed — retry available${lastError ? ` (${lastError})` : ""}`;
+		case "saved_local":
+			return `Saved locally · ${pendingCount} pending`;
+		case "synced":
+			return "Synced";
+	}
+}
+
+function isLikelyNetworkError(err: unknown): boolean {
+	const msg = (err instanceof Error ? err.message : String(err ?? "")).toLowerCase();
+	return (
+		msg.includes("network request failed") ||
+		msg.includes("failed to fetch") ||
+		msg.includes("timeout") ||
+		msg.includes("econnrefused") ||
+		msg.includes("enotfound") ||
+		msg.includes("offline")
+	);
+}
+
 function updateSyncSnapshot(patch: Partial<CloudSyncSnapshot>): void {
-	syncSnapshot = { ...syncSnapshot, ...patch };
+	const nextPending = patch.pendingCount ?? syncSnapshot.pendingCount;
+	const nextConflict = patch.conflictCount ?? syncSnapshot.conflictCount;
+	const nextError = patch.lastError !== undefined ? patch.lastError : syncSnapshot.lastError;
+	let nextState = patch.state ?? syncSnapshot.state;
+	// Never claim Synced if unacknowledged outbox ops or unresolved conflicts remain
+	if (nextConflict > 0) {
+		nextState = "conflict";
+	} else if (nextState === "synced" && nextPending > 0) {
+		nextState = "saved_local";
+	}
+	const label = patch.label ?? computeSyncLabel(nextState, nextPending, nextConflict, nextError);
+	syncSnapshot = {
+		...syncSnapshot,
+		...patch,
+		pendingCount: nextPending,
+		conflictCount: nextConflict,
+		lastError: nextError,
+		state: nextState,
+		label,
+	};
 	for (const fn of syncStatusListeners) fn(syncSnapshot);
 }
+
+export async function refreshCloudSyncSnapshot(): Promise<CloudSyncSnapshot> {
+	try {
+		const [pendingCount, conflictCount, lastSynced] = await Promise.all([
+			getPendingSyncCount(),
+			getSyncConflictCount(),
+			syncSnapshot.lastSyncedAt ? Promise.resolve(syncSnapshot.lastSyncedAt) : loadLastCloudSync(),
+		]);
+		const nextState: CloudSyncState =
+			conflictCount > 0
+				? "conflict"
+				: syncSnapshot.state === "syncing"
+					? "syncing"
+					: pendingCount > 0
+						? syncSnapshot.state === "offline" || syncSnapshot.state === "failed"
+							? syncSnapshot.state
+							: "saved_local"
+						: "synced";
+		updateSyncSnapshot({
+			state: nextState,
+			pendingCount,
+			conflictCount,
+			lastSyncedAt: lastSynced ?? syncSnapshot.lastSyncedAt,
+		});
+	} catch {
+		// DB may not be ready yet during early boot
+	}
+	return syncSnapshot;
+}
+
+subscribeStoreChanges((area) => {
+	if (area === "sync") {
+		void refreshCloudSyncSnapshot();
+	}
+});
 
 export function getCloudSyncStatus(): CloudSyncSnapshot {
 	return syncSnapshot;
@@ -354,123 +455,214 @@ export function getCloudSyncStatus(): CloudSyncSnapshot {
 export function subscribeCloudSyncStatus(listener: SyncStatusListener): () => void {
 	syncStatusListeners.add(listener);
 	listener(syncSnapshot);
-	void loadLastCloudSync().then((iso) => {
-		if (iso && !syncSnapshot.lastSyncedAt) {
-			updateSyncSnapshot({ lastSyncedAt: iso });
-		}
-	});
+	void refreshCloudSyncSnapshot();
 	return () => {
 		syncStatusListeners.delete(listener);
 	};
 }
 
-/** Push local SQLite changes then pull remote state for the signed-in Convex user. */
+let inFlightSync: Promise<ConvexSyncResult> | null = null;
+
+/** Push local SQLite changes (with outbox opIds) then pull remote state with 3-way conflict protection. */
 export async function convexSyncBundle(): Promise<ConvexSyncResult> {
-	let token = await getValidAccessToken(false);
-	if (!token) throw new Error("Not signed in. Please sign in to sync.");
+	if (inFlightSync) return inFlightSync;
+	inFlightSync = (async () => {
+		let token = await getValidAccessToken(false);
+		if (!token) throw new Error("Not signed in. Please sign in to sync.");
 
-	updateSyncSnapshot({ state: "syncing", lastError: null });
-	const local = await exportLocalBundle();
-	const payload = {
-		chats: local.chats.map((c) => ({
-			id: c.id,
-			title: c.title,
-			kind: c.kind,
-			createdAt: c.createdAt,
-			updatedAt: c.updatedAt,
-			messages: c.messages.map((m) => ({
-				id: m.id,
-				role: m.role,
-				text: m.text,
-				...(m.questionJson !== undefined ? { questionJson: m.questionJson } : {}),
-				...(m.answerJson !== undefined ? { answerJson: m.answerJson } : {}),
-				...(m.planJson !== undefined ? { planJson: m.planJson } : {}),
-				...(m.thinking !== undefined ? { thinking: m.thinking } : {}),
-				...(m.confidence !== undefined ? { confidence: m.confidence } : {}),
-				createdAt: m.createdAt,
-			})),
-		})),
-		nodes: local.nodes.map((n) => ({
-			id: n.id,
-			name: n.name,
-			statement: n.statement,
-			...(n.sessionId !== undefined ? { sessionId: n.sessionId } : {}),
-			createdAt: n.createdAt,
-			...(n.updatedAt !== undefined ? { updatedAt: n.updatedAt } : {}),
-			...(n.deleted !== undefined ? { deleted: n.deleted } : {}),
-		})),
-		chains: local.chains.map((ch) => ({
-			id: ch.id,
-			premises: ch.premises,
-			conclusion: ch.conclusion,
-			...(ch.sessionId !== undefined ? { sessionId: ch.sessionId } : {}),
-			createdAt: ch.createdAt,
-		})),
-		flashcards: local.flashcards.map((f) => ({
-			id: f.id,
-			deck: f.deck,
-			front: f.front,
-			back: f.back,
-			dueAt: f.dueAt,
-			intervalDays: f.intervalDays,
-			ease: f.ease,
-			reps: f.reps,
-			lapses: f.lapses,
-			updatedAt: f.updatedAt,
-			...(f.deleted !== undefined ? { deleted: f.deleted } : {}),
-		})),
-		deletedChatIds: local.deletedChatIds ?? [],
-		deletedNodeIds: local.deletedNodeIds ?? [],
-	};
+		const pendingOps = await listPendingSyncOps(500);
+		const opIds = pendingOps.map((o) => o.opId);
+		const [pendingCount, conflictCount] = await Promise.all([
+			Promise.resolve(pendingOps.length),
+			getSyncConflictCount(),
+		]);
+		updateSyncSnapshot({
+			state: "syncing",
+			pendingCount,
+			conflictCount,
+			lastError: null,
+		});
 
-	const run = async (bearer: string) => {
-		const pushRes = await callConvex<{
-			ok: boolean;
-			syncedAt: string;
-			chatsMerged: number;
-			nodesMerged: number;
-			flashcardsMerged: number;
-		}>("mutation", "sync:pushBundle", payload, bearer);
-		const remote = await callConvex<SyncBundle>("query", "sync:pullBundle", {}, bearer);
-		const pulled = await mergeRemoteBundle(remote);
-		await SecureStore.setItemAsync(LAST_CLOUD_SYNC_KEY, pushRes.syncedAt);
-		updateSyncSnapshot({ state: "synced", lastSyncedAt: pushRes.syncedAt, lastError: null, retryAttempt: 0 });
-		return {
-			syncedAt: pushRes.syncedAt,
-			pushedChats: pushRes.chatsMerged,
-			pushedNodes: pushRes.nodesMerged,
-			pushedCards: pushRes.flashcardsMerged,
-			pulledChats: pulled.chats,
-			pulledNodes: pulled.nodes,
-			pulledCards: pulled.cards,
-		};
-	};
-
-	try {
-		return await run(token);
-	} catch (err) {
-		const msg = err instanceof Error ? err.message : "";
-		if (msg.toLowerCase().includes("unauthenticated")) {
-			token = await getValidAccessToken(true);
-			if (!token) {
-				updateSyncSnapshot({ state: "failed", lastError: "Session expired. Sign in again." });
-				throw new Error("Session expired. Please sign in again.");
+		const local = await exportLocalBundle();
+		// Best-effort upload of any local attachments that don't have a Convex storageId yet
+		for (const c of local.chats) {
+			for (const m of c.messages) {
+				if (!m.attachmentJson) continue;
+				const parsed = parseAttachmentJson(m.attachmentJson);
+				if (parsed && parsed.localUri && !parsed.storageId) {
+					try {
+						const uploaded = await uploadAttachmentToConvex(parsed, token);
+						m.attachmentJson = JSON.stringify(uploaded);
+					} catch {
+						// Keep local metadata; retry on next sync
+					}
+				}
 			}
-			return await run(token);
 		}
-		updateSyncSnapshot({ state: "failed", lastError: msg || "Cloud sync failed" });
-		throw err;
+		const payload = {
+			opIds,
+			chats: local.chats.map((c) => ({
+				id: c.id,
+				title: c.title,
+				kind: c.kind,
+				createdAt: c.createdAt,
+				updatedAt: c.updatedAt,
+				...(c.version !== undefined ? { version: c.version } : {}),
+				messages: c.messages.map((m) => ({
+					id: m.id,
+					role: m.role,
+					text: m.text,
+					...(m.questionJson !== undefined ? { questionJson: m.questionJson } : {}),
+					...(m.answerJson !== undefined ? { answerJson: m.answerJson } : {}),
+					...(m.planJson !== undefined ? { planJson: m.planJson } : {}),
+					...(m.thinking !== undefined ? { thinking: m.thinking } : {}),
+					...(m.attachmentJson !== undefined ? { attachmentJson: m.attachmentJson } : {}),
+					...(m.confidence !== undefined ? { confidence: m.confidence } : {}),
+					createdAt: m.createdAt,
+				})),
+			})),
+			nodes: local.nodes.map((n) => ({
+				id: n.id,
+				name: n.name,
+				statement: n.statement,
+				...(n.sessionId !== undefined ? { sessionId: n.sessionId } : {}),
+				createdAt: n.createdAt,
+				...(n.updatedAt !== undefined ? { updatedAt: n.updatedAt } : {}),
+				...(n.deleted !== undefined ? { deleted: n.deleted } : {}),
+				...(n.version !== undefined ? { version: n.version } : {}),
+			})),
+			chains: local.chains.map((ch) => ({
+				id: ch.id,
+				premises: ch.premises,
+				conclusion: ch.conclusion,
+				...(ch.sessionId !== undefined ? { sessionId: ch.sessionId } : {}),
+				createdAt: ch.createdAt,
+			})),
+			flashcards: local.flashcards.map((f) => ({
+				id: f.id,
+				deck: f.deck,
+				front: f.front,
+				back: f.back,
+				dueAt: f.dueAt,
+				intervalDays: f.intervalDays,
+				ease: f.ease,
+				reps: f.reps,
+				lapses: f.lapses,
+				updatedAt: f.updatedAt,
+				...(f.deleted !== undefined ? { deleted: f.deleted } : {}),
+				...(f.version !== undefined ? { version: f.version } : {}),
+			})),
+			deletedChatIds: local.deletedChatIds ?? [],
+			deletedNodeIds: local.deletedNodeIds ?? [],
+			...(local.studyEvents && local.studyEvents.length > 0 ? { studyEvents: local.studyEvents } : {}),
+			...(local.restDays ? { restDays: local.restDays } : {}),
+			...(local.restDaysUpdatedAt ? { restDaysUpdatedAt: local.restDaysUpdatedAt } : {}),
+		};
+
+		const run = async (bearer: string) => {
+			const pushRes = await callConvex<{
+				ok: boolean;
+				syncedAt: string;
+				chatsMerged: number;
+				nodesMerged: number;
+				flashcardsMerged: number;
+				acknowledgedOpIds?: string[];
+			}>("mutation", "sync:pushBundle", payload, bearer);
+			if (!pushRes?.ok) {
+				throw new Error("Server did not acknowledge sync push.");
+			}
+			// Acknowledge ONLY opIds confirmed pushed
+			await acknowledgeSyncOps(pushRes.acknowledgedOpIds ?? opIds, local);
+			const remote = await callConvex<SyncBundle>("query", "sync:pullBundle", {}, bearer);
+			const pulled = await mergeRemoteBundle(remote);
+			await SecureStore.setItemAsync(LAST_CLOUD_SYNC_KEY, pushRes.syncedAt);
+			const [remPending, remConflicts] = await Promise.all([
+				getPendingSyncCount(),
+				getSyncConflictCount(),
+			]);
+			updateSyncSnapshot({
+				state: remConflicts > 0 ? "conflict" : remPending > 0 ? "saved_local" : "synced",
+				pendingCount: remPending,
+				conflictCount: remConflicts,
+				lastSyncedAt: pushRes.syncedAt,
+				lastError: null,
+				retryAttempt: 0,
+			});
+			return {
+				syncedAt: pushRes.syncedAt,
+				pushedChats: pushRes.chatsMerged,
+				pushedNodes: pushRes.nodesMerged,
+				pushedCards: pushRes.flashcardsMerged,
+				pulledChats: pulled.chats,
+				pulledNodes: pulled.nodes,
+				pulledCards: pulled.cards,
+			};
+		};
+
+		try {
+			return await run(token);
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "";
+			if (msg.toLowerCase().includes("unauthenticated")) {
+				token = await getValidAccessToken(true);
+				if (!token) {
+					await markSyncOpsFailed(opIds, "Session expired. Sign in again.");
+					const [remPending, remConflicts] = await Promise.all([getPendingSyncCount(), getSyncConflictCount()]);
+					updateSyncSnapshot({
+						state: "failed",
+						pendingCount: remPending,
+						conflictCount: remConflicts,
+						lastError: "Session expired. Sign in again.",
+					});
+					throw new Error("Session expired. Please sign in again.");
+				}
+				return await run(token);
+			}
+			await markSyncOpsFailed(opIds, msg || "Cloud sync failed");
+			const [remPending, remConflicts] = await Promise.all([getPendingSyncCount(), getSyncConflictCount()]);
+			updateSyncSnapshot({
+				state: isLikelyNetworkError(err) ? "offline" : "failed",
+				pendingCount: remPending,
+				conflictCount: remConflicts,
+				lastError: msg || "Cloud sync failed",
+			});
+			throw err;
+		}
+	})();
+	try {
+		return await inFlightSync;
+	} finally {
+		inFlightSync = null;
 	}
 }
 
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 const RETRY_DELAYS_MS = [5_000, 15_000, 45_000] as const;
 
-/** Debounced background sync with visible status + exponential backoff on failure. */
-export function scheduleCloudSync(onSynced?: () => void, delayMs = 3000, attempt = 0): void {
+export async function flushPendingSyncIfDue(): Promise<void> {
+	try {
+		const sess = await loadConvexSession();
+		if (!sess) return;
+		const pending = await getPendingSyncCount();
+		if (pending > 0) {
+			await convexSyncBundle();
+		} else {
+			await refreshCloudSyncSnapshot();
+		}
+	} catch {
+		// Fail closed into offline/failed snapshot; outbox stays intact
+	}
+}
+
+/** Debounced background sync with durable outbox tracking + exponential backoff. */
+export function scheduleCloudSync(onSynced?: () => void, delayMs = 2500, attempt = 0): void {
 	if (syncTimer) clearTimeout(syncTimer);
 	if (attempt === 0) {
-		updateSyncSnapshot({ state: "pending", lastError: null, retryAttempt: 0 });
+		void refreshCloudSyncSnapshot().then((snap) => {
+			if (snap.conflictCount === 0 && snap.pendingCount > 0) {
+				updateSyncSnapshot({ state: "saved_local", lastError: null, retryAttempt: 0 });
+			}
+		});
 	}
 	syncTimer = setTimeout(() => {
 		syncTimer = null;
@@ -483,11 +675,71 @@ export function scheduleCloudSync(onSynced?: () => void, delayMs = 3000, attempt
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : "Cloud sync failed";
 				const nextAttempt = attempt + 1;
-				updateSyncSnapshot({ state: "failed", lastError: msg, retryAttempt: nextAttempt });
+				const [pendingCount, conflictCount] = await Promise.all([
+					getPendingSyncCount().catch(() => 0),
+					getSyncConflictCount().catch(() => 0),
+				]);
+				updateSyncSnapshot({
+					state: isLikelyNetworkError(err) ? "offline" : "failed",
+					pendingCount,
+					conflictCount,
+					lastError: msg,
+					retryAttempt: nextAttempt,
+				});
 				if (attempt < RETRY_DELAYS_MS.length) {
 					scheduleCloudSync(onSynced, RETRY_DELAYS_MS[attempt]!, nextAttempt);
 				}
 			}
 		})();
 	}, delayMs);
+}
+
+/** Upload a local attachment file to Convex File Storage and return updated metadata with storageId. */
+export async function uploadAttachmentToConvex(
+	attachment: ChatAttachment,
+	existingToken?: string,
+): Promise<ChatAttachment> {
+	if (attachment.storageId) return attachment;
+	if (!attachment.localUri) throw new Error("No local file to upload");
+	const info = await FileSystemLegacy.getInfoAsync(attachment.localUri);
+	if (!info.exists) throw new Error("Local attachment file no longer exists");
+
+	const token = existingToken ?? (await getValidAccessToken(false));
+	if (!token) throw new Error("Sign in to upload attachments");
+
+	const uploadUrl = await callConvex<string>("mutation", "sync:generateUploadUrl", {}, token);
+	const res = await FileSystemLegacy.uploadAsync(uploadUrl, attachment.localUri, {
+		httpMethod: "POST",
+		uploadType: FileSystemLegacy.FileSystemUploadType.BINARY_CONTENT,
+		headers: {
+			"Content-Type": attachment.mimeType || "application/octet-stream",
+		},
+	});
+	if (res.status < 200 || res.status >= 300) {
+		throw new Error(`Upload failed (${res.status})`);
+	}
+	const body = JSON.parse(res.body) as { storageId?: string };
+	if (!body.storageId) throw new Error("Missing storageId from Convex upload");
+
+	return {
+		...attachment,
+		storageId: body.storageId,
+		uploadStatus: "uploaded",
+	};
+}
+
+/** Resolve a Convex storageId and cache the file locally under lh-attachments/. */
+export async function downloadAttachmentFromConvex(attachment: ChatAttachment): Promise<ChatAttachment> {
+	if (!attachment.storageId) throw new Error("Attachment has no cloud storageId");
+	const token = await getValidAccessToken(false);
+	if (!token) throw new Error("Sign in to download attachments");
+
+	const url = await callConvex<string | null>(
+		"query",
+		"sync:getStorageUrl",
+		{ storageId: attachment.storageId },
+		token,
+	);
+	if (!url) throw new Error("Attachment file not found in cloud storage");
+	return await cacheDownloadedAttachment(url, attachment);
 }
