@@ -1,17 +1,15 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { motion, useReducedMotion } from "motion/react";
+import { Animate } from "@openai/apps-sdk-ui/components/Transition";
 
 export const MOTION_DURATION = {
-	fast: 0.14,
-	normal: 0.22,
-	slow: 0.32,
+	fast: 140,
+	normal: 220,
+	slow: 320,
 } as const;
 
-export const MOTION_EASE = [0.22, 1, 0.36, 1] as const;
-
-/** Subtle transform+opacity entrance respecting prefers-reduced-motion. */
+/** Presence entrance powered by @openai/apps-sdk-ui's Animate primitive. */
 export function FadeSlideIn({
 	children,
 	delay = 0,
@@ -23,21 +21,20 @@ export function FadeSlideIn({
 	y?: number;
 	className?: string;
 }) {
-	const reduce = useReducedMotion();
-	if (reduce) return <div className={className}>{children}</div>;
 	return (
-		<motion.div
-			initial={{ opacity: 0, y }}
-			animate={{ opacity: 1, y: 0 }}
-			transition={{ duration: MOTION_DURATION.normal, delay, ease: MOTION_EASE }}
+		<Animate
 			className={className}
+			initial={{ opacity: 0, y }}
+			enter={{ opacity: 1, y: 0, duration: MOTION_DURATION.normal, delay }}
+			exit={{ opacity: 0, y: -4, duration: MOTION_DURATION.fast }}
+			transitionPosition="static"
 		>
-			{children}
-		</motion.div>
+			<div key="fade-slide-content">{children}</div>
+		</Animate>
 	);
 }
 
-/** Restrained state-crossfade wrapper for tab/step transitions. */
+/** Restrained state-crossfade wrapper powered by @openai/apps-sdk-ui Animate. */
 export function StepTransition({
 	stepKey,
 	children,
@@ -47,17 +44,15 @@ export function StepTransition({
 	children: ReactNode;
 	className?: string;
 }) {
-	const reduce = useReducedMotion();
-	if (reduce) return <div className={className}>{children}</div>;
 	return (
-		<motion.div
-			key={stepKey}
-			initial={{ opacity: 0, y: 6 }}
-			animate={{ opacity: 1, y: 0 }}
-			transition={{ duration: MOTION_DURATION.fast, ease: MOTION_EASE }}
+		<Animate
 			className={className}
+			initial={{ opacity: 0, y: 6 }}
+			enter={{ opacity: 1, y: 0, duration: MOTION_DURATION.fast }}
+			exit={{ opacity: 0, y: -4, duration: MOTION_DURATION.fast }}
+			transitionPosition="static"
 		>
-			{children}
-		</motion.div>
+			<div key={String(stepKey)}>{children}</div>
+		</Animate>
 	);
 }

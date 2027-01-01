@@ -10,7 +10,7 @@ import { isPluginSessionKindId } from "@/src/core";
 import { matchesSessionFilter, recordOfKind, sessionFilters, sessionKindOf, type CatalogSessionKind, type SessionFilter } from "@/components/session-kind-catalog";
 import { clearOpeningPrompt } from "@/components/opening-prompt";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { BarChart3Icon, BookOpenIcon, DumbbellIcon, FolderPlusIcon, GraduationCapIcon, HomeIcon, LayersIcon, MoreHorizontalIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, UserIcon } from "lucide-react";
+import { DumbbellIcon, FolderPlusIcon, MoreHorizontalIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, UserIcon } from "lucide-react";
 import { useLongPress } from "@/components/use-long-press";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
@@ -983,32 +983,6 @@ function SessionsSidebarInner() {
 						</Button>
 					</Hint>
 				</div>
-
-				{/* Primary 5-destination navigation (Knowledge OS IA) */}
-				<nav aria-label="Primary destinations" className="mx-3 mb-2 flex flex-col gap-0.5 border-b border-border/60 pb-2">
-					{[
-						{ href: "/", label: "Home", Icon: HomeIcon, active: pathname === "/" },
-						{ href: "/knowledge", label: "Knowledge", Icon: BookOpenIcon, active: pathname.startsWith("/knowledge") },
-						{ href: "/learn", label: "Learn", Icon: GraduationCapIcon, active: pathname.startsWith("/learn") || pathname.startsWith("/chat") },
-						{ href: "/review", label: "Review", Icon: LayersIcon, active: pathname.startsWith("/review") },
-						{ href: "/progress", label: "Progress", Icon: BarChart3Icon, active: pathname.startsWith("/progress") },
-					].map(({ href, label, Icon, active }) => (
-						<Link
-							key={href}
-							href={href}
-							onClick={() => { if (isMobile && open) toggle(); }}
-							className={cn(
-								"flex items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium transition-colors",
-								active
-									? "bg-accent text-foreground"
-									: "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-							)}
-						>
-							<Icon className="size-3.5 shrink-0" />
-							<span>{label}</span>
-						</Link>
-					))}
-				</nav>
 
 				{/* Core doors always lead explicit plugin sidebar placements. */}
 				<PluginSidebarActions>

@@ -24,33 +24,26 @@ if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import {
-	ArrowUp,
 	BarChart3,
 	BookOpen,
 	Check,
-	Dumbbell,
-	Flame,
 	GraduationCap,
 	Home,
 	Layers,
-	MessageSquare,
-	MoreHorizontal,
-	PanelLeftClose,
 	PanelLeftOpen,
-	Plus,
 	Radio,
 	Search,
 	Settings,
-	Waypoints,
 	X,
 } from "lucide-react-native";
 import { ThemeProvider, useTheme } from "./src/theme/themes";
 import { FONT, TYPE } from "./src/theme/typography";
 import { haptic } from "./src/lib/haptics";
 import { DialogProvider, useDialog } from "./src/components/DialogProvider";
-import { LhMark } from "./src/components/LhMark";
+import { AssistantThreadDrawer } from "./src/components/AssistantThreadDrawer";
 import { ChatScreen } from "./src/screens/ChatScreen";
 import { GraphScreen } from "./src/screens/GraphScreen";
+import { HomeCommandCenterMobile } from "./src/screens/HomeCommandCenterMobile";
 import { KnowledgeScreen } from "./src/screens/KnowledgeScreen";
 import { LearnScreen } from "./src/screens/LearnScreen";
 import { OnboardingScreen } from "./src/screens/OnboardingScreen";
@@ -85,13 +78,14 @@ import {
 	listChats,
 	listFlashcards,
 	listGraphNodes,
+	listNotes,
 	listTopics,
 	renameChat,
 	setChatDraft,
 	subscribeStoreChanges,
 	type StoreChangeArea,
 } from "./src/db/store";
-import type { DesktopSyncConfig, SyncChat, SyncGraphNode, SyncOnboardingState, SyncTopic } from "./src/types";
+import type { DesktopSyncConfig, SyncChat, SyncGraphNode, SyncNote, SyncOnboardingState, SyncTopic } from "./src/types";
 
 type Tab = "learn" | "graph" | "learnHub" | "cards" | "study";
 type Route = Tab | "chat" | "settings" | "remote";
@@ -135,7 +129,8 @@ function MobileAppShell() {
 		PanResponder.create({
 			onMoveShouldSetPanResponderCapture: (evt, g) => {
 				const r = swipeRouteRef.current;
-				const isPrimary = r === "learn" || r === "learnHub" || r === "cards";
+				// Yield horizontal swipes inside LearnScreen's PagerView (`learnHub`) & GraphScreen (`graph`)
+				const isPrimary = r === "learn" || r === "cards";
 				if (!isPrimary || drawerOpenRef.current) return false;
 				// Yield left-edge swipe right to edgePan for smooth 1:1 drawer pull
 				if (evt.nativeEvent.pageX < 36 && g.dx > 0) return false;
@@ -143,7 +138,7 @@ function MobileAppShell() {
 			},
 			onPanResponderMove: (_, g) => {
 				const r = swipeRouteRef.current;
-				if (r !== "learn" && r !== "learnHub" && r !== "cards") return;
+				if (r !== "learn" && r !== "cards") return;
 				const idx = TAB_ORDER.indexOf(r);
 				const atLeftEdge = idx === 0 && g.dx > 0;
 				const atRightEdge = idx === TAB_ORDER.length - 1 && g.dx < 0;
@@ -152,7 +147,7 @@ function MobileAppShell() {
 			},
 			onPanResponderRelease: (_, g) => {
 				const r = swipeRouteRef.current;
-				if (r === "learn" || r === "learnHub" || r === "cards") {
+				if (r === "learn" || r === "cards") {
 					const idx = TAB_ORDER.indexOf(r);
 					const goNext = (g.dx < -55 || g.vx < -0.5) && idx < TAB_ORDER.length - 1;
 					const goPrev = (g.dx > 55 || g.vx > 0.5) && idx > 0;
@@ -250,9 +245,11 @@ function MobileAppShell() {
 
 	const [chats, setChats] = useState<SyncChat[]>([]);
 	const [topics, setTopics] = useState<SyncTopic[]>([]);
+	const [notes, setNotes] = useState<SyncNote[]>([]);
+	const [nodes, setNodes] = useState<SyncGraphNode[]>([]);
 	const [onboarding, setOnboarding] = useState<SyncOnboardingState | null>(null);
 	const [dueCardsCount, setDueCardsCount] = useState(0);
-	const [nodeCount, setNodeCount] = useState(0);
+	const [totalCardsCount, setTotalCardsCount] = useState(0);
 	const [streak, setStreak] = useState(0);
 
 	const [activeChatId, setActiveChatId] = useState<string | null>(null);
@@ -321,26 +318,31 @@ function MobileAppShell() {
 
 	const refreshArea = useCallback(async (area: StoreChangeArea | "all") => {
 		if (area === "all") {
-			const [loadedChats, loadedNodes, loadedCards, dates, restDays, loadedTopics, loadedOb] = await Promise.all([
+			const [loadedChats, loadedNodes, loadedCards, dates, restDays, loadedTopics, loadedNotes, loadedOb] = await Promise.all([
 				listChats(),
 				listGraphNodes(),
 				listFlashcards(),
 				getStudyActivityDates(),
 				getRestDays(),
 				listTopics(),
+				listNotes(),
 				getOnboardingState(),
 			]);
 			setChats(loadedChats);
 			setTopics(loadedTopics);
+			setNotes(loadedNotes);
+			setNodes(loadedNodes);
 			setOnboarding(loadedOb);
-			setNodeCount(loadedNodes.length);
 			const nowMs = Date.now();
+			setTotalCardsCount(loadedCards.length);
 			setDueCardsCount(loadedCards.filter((c) => Date.parse(c.dueAt) <= nowMs).length);
 			setStreak(computeStreak(dates, restDays));
 			return;
 		}
 		if (area === "knowledge") {
-			setTopics(await listTopics());
+			const [t, n] = await Promise.all([listTopics(), listNotes()]);
+			setTopics(t);
+			setNotes(n);
 			return;
 		}
 		if (area === "onboarding") {
@@ -352,12 +354,13 @@ function MobileAppShell() {
 			return;
 		}
 		if (area === "graph") {
-			setNodeCount((await listGraphNodes()).length);
+			setNodes(await listGraphNodes());
 			return;
 		}
 		if (area === "flashcards") {
 			const cards = await listFlashcards();
 			const nowMs = Date.now();
+			setTotalCardsCount(cards.length);
 			setDueCardsCount(cards.filter((c) => Date.parse(c.dueAt) <= nowMs).length);
 			return;
 		}
@@ -626,13 +629,7 @@ function MobileAppShell() {
 		});
 	};
 
-	const filteredChats = useMemo(
-		() => chats.filter((c) => !query.trim() || c.title.toLowerCase().includes(query.trim().toLowerCase())),
-		[chats, query],
-	);
 	const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
-	const recentChats = chats.slice(0, 6);
-	const lastChat = chats[0] ?? null;
 
 	const headerTitle =
 		route === "chat"
@@ -939,138 +936,31 @@ function MobileAppShell() {
 						/>
 					</View>
 				)}
-				{/* Editorial, single-action Learn screen (preserved across tab switches) */}
+				{/* Command Centre Mobile Home Screen (ported from Desktop HomeCommandCenter) */}
 				<View style={[styles.tabLayer, route === "learn" ? styles.tabVisible : styles.tabHidden]}>
-					<ScrollView style={{ flex: 1 }} contentContainerStyle={styles.launchpad} keyboardShouldPersistTaps="handled">
-						{/* Quiet monospace status line instead of 3 equal stat boxes */}
-						<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>
-							{`${streak}D STREAK  ·  ${nodeCount} NODES  ·  ${dueCardsCount} DUE`}
-						</Text>
-
-						{/* Single primary next action in poster-scale serif */}
-						<View style={styles.heroBlock}>
-							<Text style={[TYPE.hero, { color: theme.text }]}>
-								{dueCardsCount > 0
-									? `${dueCardsCount} card${dueCardsCount === 1 ? "" : "s"} due now.`
-									: lastChat
-										? lastChat.title
-										: "Start a lesson."}
-							</Text>
-							<View style={styles.heroActions}>
-								{dueCardsCount > 0 ? (
-									<Pressable
-										onPress={() => goTab("cards")}
-										style={[styles.primaryAction, { backgroundColor: theme.primaryBg }]}
-									>
-										<Layers color={theme.primaryFg} size={15} />
-										<Text style={[styles.primaryActionText, { color: theme.primaryFg }]}>Review due</Text>
-									</Pressable>
-								) : lastChat ? (
-									<Pressable
-										onPress={() => {
-											setActiveChatId(lastChat.id);
-											setRoute("chat");
-										}}
-										style={[styles.primaryAction, { backgroundColor: theme.primaryBg }]}
-									>
-										<MessageSquare color={theme.primaryFg} size={15} />
-										<Text style={[styles.primaryActionText, { color: theme.primaryFg }]}>Resume</Text>
-									</Pressable>
-								) : null}
-								<Pressable
-									onPress={() => void openNewSession("teach")}
-									style={[
-										styles.secondaryAction,
-										{
-											backgroundColor: dueCardsCount === 0 && !lastChat ? theme.primaryBg : "transparent",
-											borderColor: theme.border,
-										},
-									]}
-								>
-									<Plus color={dueCardsCount === 0 && !lastChat ? theme.primaryFg : theme.text} size={15} />
-									<Text
-										style={[
-											styles.primaryActionText,
-											{ color: dueCardsCount === 0 && !lastChat ? theme.primaryFg : theme.text },
-										]}
-									>
-										Teach
-									</Text>
-								</Pressable>
-								<Pressable
-									onPress={() => void startPracticeFlow()}
-									style={[styles.secondaryAction, { borderColor: theme.border }]}
-								>
-									<Dumbbell color={theme.textMuted} size={14} />
-									<Text style={[styles.primaryActionText, { color: theme.textMuted }]}>Practice</Text>
-								</Pressable>
-							</View>
-						</View>
-
-						{/* Hairline-separated sessions list (no card boxes) */}
-						<View style={[styles.sectionHeader, { borderBottomColor: theme.hairline }]}>
-							<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>RECENT</Text>
-							{chats.length > 6 && (
-								<Pressable onPress={openDrawer}>
-									<Text style={[TYPE.monoMeta, { color: theme.textMuted }]}>ALL ({chats.length})</Text>
-								</Pressable>
-							)}
-						</View>
-
-						{recentChats.length === 0 ? (
-							<Text style={[styles.emptyText, { color: theme.textMuted, textAlign: "left", marginTop: 12 }]}>
-								No sessions yet — ask something below or sign in to sync.
-							</Text>
-						) : (
-							<View>
-								{recentChats.map((c) => (
-									<Pressable
-										key={c.id}
-										onPress={() => {
-											setActiveChatId(c.id);
-											setRoute("chat");
-										}}
-										onLongPress={() => openSessionMenu(c)}
-										style={[styles.recentRow, { borderBottomColor: theme.hairline }]}
-									>
-										<View style={{ flex: 1 }}>
-											<Text style={[styles.recentTitle, { color: theme.text }]} numberOfLines={1}>
-												{c.title}
-											</Text>
-											<Text style={[TYPE.monoMeta, { color: theme.textMuted, marginTop: 2 }]}>
-												{c.kind === "practice" ? "PRACTICE" : "TEACH"} · {new Date(c.updatedAt).toLocaleDateString()}
-											</Text>
-										</View>
-										<Pressable onPress={() => openSessionMenu(c)} hitSlop={8}>
-											<MoreHorizontal color={theme.textMuted} size={16} />
-										</Pressable>
-									</Pressable>
-								))}
-							</View>
-						)}
-					</ScrollView>
-
-					{/* Bottom-docked thumb-zone prompt composer */}
-					<View style={[styles.homeComposerWrap, { borderTopColor: theme.hairline, backgroundColor: theme.background }]}>
-						<View style={[styles.promptCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-							<TextInput
-								value={homePrompt}
-								onChangeText={updateHomePrompt}
-								placeholder="Ask anything to start a lesson…"
-								placeholderTextColor={theme.textMuted}
-								onSubmitEditing={() => {
-									if (homePrompt.trim()) void openNewSession("teach", homePrompt);
-								}}
-								style={[styles.promptInput, { color: theme.text }]}
-							/>
-							<Pressable
-								onPress={() => void openNewSession("teach", homePrompt)}
-								style={[styles.promptSend, { backgroundColor: homePrompt.trim() ? theme.primaryBg : theme.hairline }]}
-							>
-								<ArrowUp color={homePrompt.trim() ? theme.primaryFg : theme.textMuted} size={16} />
-							</Pressable>
-						</View>
-					</View>
+					<HomeCommandCenterMobile
+						chats={chats}
+						topics={topics}
+						notes={notes}
+						nodes={nodes}
+						dueCardsCount={dueCardsCount}
+						totalCardsCount={totalCardsCount}
+						streak={streak}
+						homePrompt={homePrompt}
+						onChangeHomePrompt={updateHomePrompt}
+						onSubmitPrompt={(text) => {
+							if (text.trim()) void openNewSession("teach", text);
+						}}
+						onResumeChat={(id) => {
+							setActiveChatId(id);
+							setRoute("chat");
+						}}
+						onStartPractice={() => void startPracticeFlow()}
+						onGoLearn={() => goTab("learnHub")}
+						onOpenReview={() => goTab("cards")}
+						onOpenKnowledge={() => goTab("graph")}
+						onOpenDrawer={openDrawer}
+					/>
 				</View>
 			</Animated.View>
 
@@ -1224,115 +1114,44 @@ function MobileAppShell() {
 				}}
 			/>
 
-			{/* 1:1 Swipe-In / Swipe-Out Session History Drawer */}
-			{drawerOpen && (
-				<View style={StyleSheet.absoluteFill} pointerEvents="box-none" {...drawerClosePan.panHandlers}>
-					<Animated.View
-						style={[
-							styles.drawerBackdrop,
-							{ opacity: drawerBackdropOpacity },
-						]}
-					>
-						<Pressable style={StyleSheet.absoluteFill} onPress={closeDrawer} />
-					</Animated.View>
-					<Animated.View
-						style={[
-							styles.drawer,
-							{
-								backgroundColor: theme.background,
-								borderRightColor: theme.border,
-								transform: [{ translateX: drawerX }],
-							},
-						]}
-					>
-						<SafeAreaView style={{ flex: 1 }} edges={["top", "bottom"]}>
-							<View style={styles.drawerHeader}>
-								<View style={styles.brandRow}>
-									<LhMark size={22} primary={theme.text} muted={theme.textMuted} />
-									<Text style={[styles.brandText, { color: theme.text }]}>Sessions</Text>
-								</View>
-								<Pressable onPress={closeDrawer} style={styles.iconBtn} hitSlop={8}>
-									<PanelLeftClose color={theme.textMuted} size={18} />
-								</Pressable>
-							</View>
-							<View style={[styles.searchBox, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
-								<Search color={theme.textMuted} size={13} />
-								<TextInput
-									value={query}
-									onChangeText={setQuery}
-									placeholder="Search sessions…"
-									placeholderTextColor={theme.textMuted}
-									style={[styles.searchInput, { color: theme.text }]}
-								/>
-							</View>
-							<ScrollView style={{ flex: 1, marginTop: 8 }} contentContainerStyle={{ paddingHorizontal: 10, paddingBottom: 16 }}>
-								{filteredChats.length === 0 ? (
-									<Text style={[styles.emptyText, { color: theme.textMuted }]}>No matching sessions</Text>
-								) : (
-									filteredChats.map((c) => {
-										const active = route === "chat" && activeChatId === c.id;
-										return (
-											<Pressable
-												key={c.id}
-												onPress={() => {
-													haptic.select();
-													setActiveChatId(c.id);
-													setRoute("chat");
-													closeDrawer();
-												}}
-												onLongPress={() => openSessionMenu(c)}
-												style={[styles.sessionRow, active && { backgroundColor: theme.surfaceAlt }]}
-											>
-												<Text style={[styles.sessionTitle, { color: active ? theme.text : theme.textMuted }]} numberOfLines={1}>
-													{c.title}
-												</Text>
-												<Pressable onPress={() => openSessionMenu(c)} hitSlop={8}>
-													<MoreHorizontal color={theme.textMuted} size={15} />
-												</Pressable>
-											</Pressable>
-										);
-									})
-								)}
-							</ScrollView>
-							{session && (
-								<Pressable
-									onPress={() => {
-										if (cloudSync.state === "conflict") {
-											setRoute("settings");
-											closeDrawer();
-											dialog.toast("Open Account settings to resolve sync conflicts", "info");
-											return;
-										}
-										void convexSyncBundle()
-											.then(() => refreshAll())
-											.catch((err) => dialog.toast(err instanceof Error ? err.message : "Sync failed", "error"));
-									}}
-									style={[styles.drawerSyncBar, { borderTopColor: theme.hairline }]}
-								>
-									<View
-										style={[
-											styles.drawerSyncDot,
-											{
-												backgroundColor:
-													cloudSync.state === "failed"
-														? theme.error
-														: cloudSync.state === "conflict" || cloudSync.state === "offline" || cloudSync.state === "saved_local" || cloudSync.state === "syncing"
-															? theme.warning
-															: theme.success,
-											},
-										]}
-									/>
-									<Text style={{ fontSize: 11, color: theme.textMuted, flex: 1 }} numberOfLines={1}>
-										{cloudSync.state === "synced" && cloudSync.lastSyncedAt
-											? `Synced · ${new Date(cloudSync.lastSyncedAt).toLocaleTimeString()}`
-											: cloudSync.label}
-									</Text>
-								</Pressable>
-							)}
-						</SafeAreaView>
-					</Animated.View>
-				</View>
-			)}
+			{/* Assistant-UI Styled 1:1 Swipe-In / Swipe-Out Session History Drawer */}
+			<AssistantThreadDrawer
+				visible={drawerOpen}
+				drawerWidth={DRAWER_WIDTH}
+				drawerX={drawerX}
+				drawerBackdropOpacity={drawerBackdropOpacity}
+				drawerClosePanHandlers={drawerClosePan.panHandlers as unknown as Record<string, unknown>}
+				chats={chats}
+				activeChatId={activeChatId}
+				isChatRoute={route === "chat"}
+				query={query}
+				onQueryChange={setQuery}
+				session={session}
+				cloudSync={cloudSync}
+				onClose={closeDrawer}
+				onNewThread={() => void openNewSession("teach")}
+				onSelectChat={(id) => {
+					setActiveChatId(id);
+					setRoute("chat");
+					closeDrawer();
+				}}
+				onOpenSessionMenu={openSessionMenu}
+				onSyncPress={() => {
+					if (cloudSync.state === "conflict") {
+						setRoute("settings");
+						closeDrawer();
+						dialog.toast("Open Account settings to resolve sync conflicts", "info");
+						return;
+					}
+					void convexSyncBundle()
+						.then(() => refreshAll())
+						.catch((err) => dialog.toast(err instanceof Error ? err.message : "Sync failed", "error"));
+				}}
+				onOpenSettings={() => {
+					closeDrawer();
+					pushRoute("settings");
+				}}
+			/>
 		</SafeAreaView>
 	);
 }

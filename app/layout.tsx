@@ -11,7 +11,6 @@ import { ActivityProvider } from "@/components/activity-dock";
 import { ServerEventsProvider } from "@/components/server-events";
 import { AppearanceProvider } from "@/components/settings/appearance";
 import { AppsSdkProvider } from "@/components/apps-sdk-provider";
-import { OnboardingGate } from "@/components/onboarding-gate";
 import UpdateBanner from "@/components/update-banner";
 import { PluginsProvider } from "@/components/plugins";
 import { readThemeBoot } from "@/src/server";
@@ -53,7 +52,6 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 									<AppearanceProvider initialAppearance={appearance} initialTheme={theme}>
 										<SidebarProvider>
 											<ActivityProvider>
-												<OnboardingGate />
 												<AppShell>{children}</AppShell>
 											</ActivityProvider>
 										</SidebarProvider>
