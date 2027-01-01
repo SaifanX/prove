@@ -1,4 +1,4 @@
-const { withAndroidManifest } = require("@expo/config-plugins");
+const { withAndroidManifest } = require("expo/config-plugins");
 
 const FOCUS_PERMISSIONS = [
 	"android.permission.SYSTEM_ALERT_WINDOW",
