@@ -940,6 +940,22 @@ const MessageRow = React.memo(function MessageRow({
 		return sanitized.plan ?? null;
 	}, [item.planJson, sanitized.plan]);
 
+	const parsedFocus = useMemo<FocusActionBlock | null>(() => {
+		if (item.focusJson) {
+			try {
+				return JSON.parse(item.focusJson) as FocusActionBlock;
+			} catch { /* fall back */ }
+		}
+		return sanitized.focusAction ?? null;
+	}, [item.focusJson, sanitized.focusAction]);
+
+	const displayText = useMemo(() => {
+		const raw = (sanitized.text || "").trim();
+		if (parsedQ && /^(?:\[?Question\]?)$/i.test(raw)) return "";
+		if (parsedPlan && /^(?:\[?(?:Learning\s+)?Plan\]?)$/i.test(raw)) return "";
+		return sanitized.text;
+	}, [sanitized.text, parsedQ, parsedPlan]);
+
 	const agentSteps = useMemo<AgentStepItem[]>(() => {
 		if (!item.agentStepsJson) return [];
 		try {
@@ -1065,10 +1081,10 @@ const MessageRow = React.memo(function MessageRow({
 					}
 				/>
 			)}
-			{sanitized.text ? <MarkdownText content={sanitized.text} /> : null}
-			{sanitized.focusAction && onTriggerFocusAction ? (
+			{displayText ? <MarkdownText content={displayText} /> : null}
+			{parsedFocus && onTriggerFocusAction ? (
 				<FocusActionCard
-					action={sanitized.focusAction}
+					action={parsedFocus}
 					disabled={sending}
 					onTrigger={onTriggerFocusAction}
 				/>
@@ -1635,7 +1651,8 @@ export function ChatScreen({
 		const list = chat?.messages ?? [];
 		for (let i = 0; i < list.length; i++) {
 			const m = list[i]!;
-			if (m.questionJson && i < list.length - 1) {
+			const hasQuestion = Boolean(m.questionJson || sanitizeMessageForDisplay(m).question);
+			if (hasQuestion && i < list.length - 1) {
 				if (list.slice(i + 1).some((later) => later.role === "user")) {
 					set.add(m.id);
 				}

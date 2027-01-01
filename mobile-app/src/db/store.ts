@@ -191,6 +191,7 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN confidence INTEGER"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN answer_json TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN plan_json TEXT"); } catch { /* exists */ }
+		try { await db.execAsync("ALTER TABLE messages ADD COLUMN focus_json TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN agent_steps_json TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE messages ADD COLUMN attachment_json TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE graph_nodes ADD COLUMN updated_at TEXT"); } catch { /* exists */ }
@@ -506,12 +507,13 @@ export async function addMessage(
 	const createdAt = message.createdAt ?? new Date().toISOString();
 	await db.withTransactionAsync(async () => {
 		await db.runAsync(
-			"INSERT OR IGNORE INTO messages (id, chat_id, role, text, question_json, answer_json, plan_json, thinking, agent_steps_json, attachment_json, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			"INSERT OR IGNORE INTO messages (id, chat_id, role, text, question_json, answer_json, plan_json, focus_json, thinking, agent_steps_json, attachment_json, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			[
 				id, chatId, message.role, message.text,
 				message.questionJson ?? null,
 				message.answerJson ?? null,
 				message.planJson ?? null,
+				message.focusJson ?? null,
 				message.thinking ?? null,
 				message.agentStepsJson ?? null,
 				message.attachmentJson ?? null,
@@ -531,6 +533,7 @@ export async function addMessage(
 		questionJson: message.questionJson,
 		answerJson: message.answerJson,
 		planJson: message.planJson,
+		focusJson: message.focusJson,
 		thinking: message.thinking,
 		agentStepsJson: message.agentStepsJson,
 		attachmentJson: message.attachmentJson,
@@ -1187,7 +1190,8 @@ export async function exportLocalBundle(): Promise<SyncBundle> {
 		),
 		db.getAllAsync<{
 			id: string; chat_id: string; role: string; text: string; question_json: string | null;
-			answer_json: string | null; plan_json: string | null; thinking: string | null; attachment_json: string | null; confidence: number | null; created_at: string;
+			answer_json: string | null; plan_json: string | null; thinking: string | null;
+			agent_steps_json: string | null; focus_json: string | null; attachment_json: string | null; confidence: number | null; created_at: string;
 		}>("SELECT * FROM messages ORDER BY created_at ASC"),
 		listGraphNodes(),
 		listGraphChains(),
@@ -1196,8 +1200,8 @@ export async function exportLocalBundle(): Promise<SyncBundle> {
 			interval_days: number; ease: number; reps: number; lapses: number; updated_at: string; deleted: number; version?: number;
 		}>("SELECT * FROM flashcards"),
 		db.getAllAsync<{ kind: string; id: string }>("SELECT kind, id FROM deleted_tombstones"),
-		db.getAllAsync<{ id: string; date_key: string | null; kind: string; minutes: number | null; created_at: string }>(
-			"SELECT id, date_key, kind, minutes, created_at FROM study_events ORDER BY created_at DESC LIMIT 1000",
+		db.getAllAsync<{ id: string; date_key: string | null; kind: string; minutes: number | null; created_at: string; meta_json: string | null }>(
+			"SELECT id, date_key, kind, minutes, created_at, meta_json FROM study_events ORDER BY created_at DESC LIMIT 1000",
 		),
 		getRestDays(),
 		getMeta("rest_days_updated_at"),
@@ -1214,6 +1218,8 @@ export async function exportLocalBundle(): Promise<SyncBundle> {
 			answerJson: m.answer_json ?? undefined,
 			planJson: m.plan_json ?? undefined,
 			thinking: m.thinking ?? undefined,
+			agentStepsJson: m.agent_steps_json ?? undefined,
+			focusJson: m.focus_json ?? undefined,
 			attachmentJson: m.attachment_json ?? undefined,
 			confidence: typeof m.confidence === "number" ? m.confidence : undefined,
 			createdAt: m.created_at,
@@ -1246,12 +1252,21 @@ export async function exportLocalBundle(): Promise<SyncBundle> {
 		version: r.version ?? 1,
 	}));
 
+	const ALLOWED_STUDY_KINDS = new Set<SyncStudyEvent["kind"]>([
+		"focus",
+		"review",
+		"chat",
+		"session_study",
+		"intercept",
+		"app_leave",
+	]);
 	const studyEvents: SyncStudyEvent[] = studyRows.map((s) => ({
 		id: s.id,
 		dateKey: s.date_key || s.created_at.slice(0, 10),
-		kind: s.kind === "focus" || s.kind === "review" ? s.kind : "chat",
+		kind: ALLOWED_STUDY_KINDS.has(s.kind as SyncStudyEvent["kind"]) ? (s.kind as SyncStudyEvent["kind"]) : "chat",
 		minutes: s.minutes ?? 0,
 		createdAt: s.created_at,
+		...(s.meta_json ? { metaJson: s.meta_json } : {}),
 	}));
 
 	return {
@@ -1372,17 +1387,32 @@ export async function mergeRemoteBundle(bundle: SyncBundle): Promise<{ chats: nu
 			// Deduplicate strictly by message.id so repeated replies like "I don't know." are never dropped
 			for (const msg of chat.messages) {
 				await db.runAsync(
-					"INSERT OR IGNORE INTO messages (id, chat_id, role, text, question_json, answer_json, plan_json, thinking, attachment_json, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-					[msg.id, chat.id, msg.role, msg.text, msg.questionJson ?? null, msg.answerJson ?? null, msg.planJson ?? null, msg.thinking ?? null, msg.attachmentJson ?? null, msg.confidence ?? null, msg.createdAt],
+					"INSERT OR IGNORE INTO messages (id, chat_id, role, text, question_json, answer_json, plan_json, thinking, agent_steps_json, attachment_json, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+					[msg.id, chat.id, msg.role, msg.text, msg.questionJson ?? null, msg.answerJson ?? null, msg.planJson ?? null, msg.thinking ?? null, msg.agentStepsJson ?? null, msg.attachmentJson ?? null, msg.confidence ?? null, msg.createdAt],
 				);
+				if (msg.questionJson) {
+					await db.runAsync("UPDATE messages SET question_json = ? WHERE id = ? AND question_json IS NULL", [msg.questionJson, msg.id]);
+				}
 				if (msg.planJson) {
 					await db.runAsync("UPDATE messages SET plan_json = ? WHERE id = ? AND plan_json IS NULL", [msg.planJson, msg.id]);
 				}
 				if (msg.answerJson) {
 					await db.runAsync("UPDATE messages SET answer_json = ? WHERE id = ? AND answer_json IS NULL", [msg.answerJson, msg.id]);
 				}
+				if (msg.thinking) {
+					await db.runAsync("UPDATE messages SET thinking = ? WHERE id = ? AND thinking IS NULL", [msg.thinking, msg.id]);
+				}
+				if (msg.agentStepsJson) {
+					await db.runAsync("UPDATE messages SET agent_steps_json = ? WHERE id = ? AND agent_steps_json IS NULL", [msg.agentStepsJson, msg.id]);
+				}
 				if (msg.attachmentJson) {
 					await db.runAsync("UPDATE messages SET attachment_json = ? WHERE id = ? AND attachment_json IS NULL", [msg.attachmentJson, msg.id]);
+				}
+				if (msg.text && msg.text !== "Question" && msg.text !== "Learning Plan") {
+					await db.runAsync(
+						"UPDATE messages SET text = ? WHERE id = ? AND (text IS NULL OR text = '' OR text = 'Question' OR text = 'Learning Plan')",
+						[msg.text, msg.id],
+					);
 				}
 			}
 		}
@@ -1571,8 +1601,8 @@ export async function mergeRemoteBundle(bundle: SyncBundle): Promise<{ chats: nu
 
 		for (const ev of bundle.studyEvents ?? []) {
 			await db.runAsync(
-				"INSERT OR IGNORE INTO study_events (id, date_key, kind, minutes, created_at) VALUES (?, ?, ?, ?, ?)",
-				[ev.id, ev.dateKey, ev.kind, ev.minutes, ev.createdAt],
+				"INSERT OR IGNORE INTO study_events (id, date_key, kind, minutes, created_at, meta_json) VALUES (?, ?, ?, ?, ?, ?)",
+				[ev.id, ev.dateKey, ev.kind, ev.minutes, ev.createdAt, ev.metaJson ?? null],
 			);
 		}
 

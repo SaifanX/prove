@@ -53,6 +53,8 @@ export const pullBundle = query({
 							questionJson: m.questionJson,
 							answerJson: m.answerJson,
 							planJson: m.planJson,
+							agentStepsJson: m.agentStepsJson,
+							focusJson: m.focusJson,
 							thinking: m.thinking,
 							attachmentJson: m.attachmentJson,
 							confidence: m.confidence,
@@ -97,7 +99,10 @@ export const pullBundle = query({
 			})),
 			studyEvents: studyEvents.map((e) => ({
 				id: e.eventId,
+				dateKey: e.dateKey ?? e.createdAt.slice(0, 10),
 				kind: e.kind,
+				minutes: e.minutes ?? 0,
+				...(e.metaJson ? { metaJson: e.metaJson } : {}),
 				createdAt: e.createdAt,
 			})),
 			restDays: studyPref?.restDays ?? [],
@@ -152,6 +157,9 @@ export const pushBundle = mutation({
 				id: v.string(),
 				title: v.string(),
 				kind: v.union(v.literal("teach"), v.literal("practice")),
+				mode: v.optional(v.union(v.literal("teach"), v.literal("practice"), v.literal("explore"))),
+				topicId: v.optional(v.string()),
+				archived: v.optional(v.boolean()),
 				createdAt: v.string(),
 				updatedAt: v.string(),
 				version: v.optional(v.number()),
@@ -163,6 +171,8 @@ export const pushBundle = mutation({
 						questionJson: v.optional(v.string()),
 						answerJson: v.optional(v.string()),
 						planJson: v.optional(v.string()),
+						agentStepsJson: v.optional(v.string()),
+						focusJson: v.optional(v.string()),
 						thinking: v.optional(v.string()),
 						attachmentJson: v.optional(v.string()),
 						confidence: v.optional(v.number()),
@@ -212,7 +222,17 @@ export const pushBundle = mutation({
 			v.array(
 				v.object({
 					id: v.string(),
-					kind: v.union(v.literal("focus"), v.literal("review"), v.literal("chat")),
+					dateKey: v.optional(v.string()),
+					kind: v.union(
+						v.literal("focus"),
+						v.literal("review"),
+						v.literal("chat"),
+						v.literal("session_study"),
+						v.literal("intercept"),
+						v.literal("app_leave"),
+					),
+					minutes: v.optional(v.number()),
+					metaJson: v.optional(v.string()),
 					createdAt: v.string(),
 				}),
 			),
@@ -339,19 +359,41 @@ export const pushBundle = mutation({
 						questionJson: msg.questionJson,
 						answerJson: msg.answerJson,
 						planJson: msg.planJson,
+						agentStepsJson: msg.agentStepsJson,
+						focusJson: msg.focusJson,
 						thinking: msg.thinking,
 						attachmentJson: msg.attachmentJson,
 						confidence: msg.confidence,
 						createdAt: msg.createdAt,
 					});
 				} else {
-					const patch: { planJson?: string; answerJson?: string; attachmentJson?: string } = {};
+					const patch: {
+						text?: string;
+						questionJson?: string;
+						planJson?: string;
+						answerJson?: string;
+						agentStepsJson?: string;
+						focusJson?: string;
+						thinking?: string;
+						attachmentJson?: string;
+					} = {};
+					if (msg.questionJson && !found.questionJson) patch.questionJson = msg.questionJson;
 					if (msg.planJson && !found.planJson) patch.planJson = msg.planJson;
 					if (msg.answerJson && !found.answerJson) patch.answerJson = msg.answerJson;
+					if (msg.agentStepsJson && !found.agentStepsJson) patch.agentStepsJson = msg.agentStepsJson;
+					if (msg.focusJson && !found.focusJson) patch.focusJson = msg.focusJson;
+					if (msg.thinking && !found.thinking) patch.thinking = msg.thinking;
+					if (
+						msg.text &&
+						msg.text !== found.text &&
+						(found.text === "Question" || found.text === "Learning Plan" || !found.text.trim())
+					) {
+						patch.text = msg.text;
+					}
 					if (msg.attachmentJson && (!found.attachmentJson || (msg.attachmentJson.includes("storageId") && !found.attachmentJson.includes("storageId")))) {
 						patch.attachmentJson = msg.attachmentJson;
 					}
-					if (patch.planJson || patch.answerJson || patch.attachmentJson) {
+					if (Object.keys(patch).length > 0) {
 						await ctx.db.patch(found._id, patch);
 					}
 				}
@@ -466,6 +508,9 @@ export const pushBundle = mutation({
 					userId,
 					eventId: ev.id,
 					kind: ev.kind,
+					dateKey: ev.dateKey,
+					minutes: ev.minutes,
+					metaJson: ev.metaJson,
 					createdAt: ev.createdAt,
 				});
 			}
@@ -849,5 +894,49 @@ export const seedUserGraphAndCards = internalMutation({
 			chains: args.chains.length,
 			flashcards: args.flashcards.length,
 		};
+	},
+});
+
+/** Save the signed-in user's encrypted-at-rest provider keys & settings to Convex Cloud. */
+export const saveCloudProviderConfig = mutation({
+	args: {
+		configJson: v.string(),
+		updatedAt: v.string(),
+	},
+	handler: async (ctx, args) => {
+		const userId = await getAuthUserId(ctx);
+		if (!userId) throw new Error("Unauthenticated");
+		const existing = await ctx.db
+			.query("providerConfigs")
+			.withIndex("by_user", (q) => q.eq("userId", userId))
+			.first();
+		if (!existing) {
+			await ctx.db.insert("providerConfigs", {
+				userId,
+				configJson: args.configJson,
+				updatedAt: args.updatedAt,
+			});
+			return { ok: true, updatedAt: args.updatedAt };
+		}
+		await ctx.db.patch(existing._id, {
+			configJson: args.configJson,
+			updatedAt: args.updatedAt,
+		});
+		return { ok: true, updatedAt: args.updatedAt };
+	},
+});
+
+/** Load the signed-in user's cloud-stored provider keys & settings. */
+export const loadCloudProviderConfig = query({
+	args: {},
+	handler: async (ctx) => {
+		const userId = await getAuthUserId(ctx);
+		if (!userId) return null;
+		const row = await ctx.db
+			.query("providerConfigs")
+			.withIndex("by_user", (q) => q.eq("userId", userId))
+			.first();
+		if (!row) return null;
+		return { configJson: row.configJson, updatedAt: row.updatedAt };
 	},
 });

@@ -1,7 +1,14 @@
 import * as SecureStore from "expo-secure-store";
 import * as FileSystemLegacy from "expo-file-system/legacy";
 import { cacheDownloadedAttachment, parseAttachmentJson } from "./attachments";
-import type { ChatAttachment } from "../types";
+import { mergeProviderConfigs, PROVIDER_KEY_FIELDS } from "./provider-config-merge";
+export { mergeProviderConfigs };
+import {
+	clearLocalProviderConfig,
+	DEFAULT_PROVIDER_CONFIG,
+	loadProviderConfig,
+	saveProviderConfig,
+} from "./secure-config";
 import {
 	acknowledgeSyncOps,
 	exportLocalBundle,
@@ -12,7 +19,7 @@ import {
 	mergeRemoteBundle,
 	subscribeStoreChanges,
 } from "../db/store";
-import type { SyncBundle, SyncHealthState } from "../types";
+import type { ChatAttachment, ProviderConfig, SyncBundle, SyncHealthState } from "../types";
 
 export const CONVEX_URL = "https://reminiscent-tortoise-198.convex.cloud";
 
@@ -256,6 +263,7 @@ export async function convexSignUp(
 		const session = makeSession(result.tokens, cleanUser);
 		await saveConvexSession(session);
 		await setOfflineGuest(false);
+		await syncCloudProviderConfig({ accessToken: session.accessToken }).catch(() => {});
 		return { ok: true, session };
 	} catch (err) {
 		return {
@@ -287,6 +295,7 @@ export async function convexSignIn(
 		const session = makeSession(result.tokens, cleanUser);
 		await saveConvexSession(session);
 		await setOfflineGuest(false);
+		await syncCloudProviderConfig({ accessToken: session.accessToken }).catch(() => {});
 		return { ok: true, session };
 	} catch (err) {
 		return {
@@ -299,9 +308,64 @@ export async function convexSignIn(
 export async function convexSignOut(): Promise<void> {
 	const session = await loadConvexSession();
 	await clearConvexSession();
+	await clearLocalProviderConfig();
 	if (session?.refreshToken) {
 		await callConvex("mutation", "auth:signOut", { refreshToken: session.refreshToken }).catch(() => {});
 	}
+}
+
+export async function pushCloudProviderConfig(config: ProviderConfig, accessToken?: string): Promise<boolean> {
+	const token = accessToken ?? (await getValidAccessToken(false));
+	if (!token) return false;
+	const payload: ProviderConfig = {
+		...config,
+		updatedAt: config.updatedAt ?? new Date().toISOString(),
+	};
+	await callConvex<{ ok: boolean; updatedAt: string }>(
+		"mutation",
+		"sync:saveCloudProviderConfig",
+		{
+			configJson: JSON.stringify(payload),
+			updatedAt: payload.updatedAt,
+		},
+		token,
+	);
+	return true;
+}
+
+export async function syncCloudProviderConfig(opts?: { accessToken?: string }): Promise<ProviderConfig | null> {
+	const token = opts?.accessToken ?? (await getValidAccessToken(false));
+	if (!token) return null;
+	const [local, remoteRow] = await Promise.all([
+		loadProviderConfig(),
+		callConvex<{ configJson: string; updatedAt: string } | null>(
+			"query",
+			"sync:loadCloudProviderConfig",
+			{},
+			token,
+		),
+	]);
+	let remoteParsed: Partial<ProviderConfig> | null = null;
+	if (remoteRow?.configJson) {
+		try {
+			remoteParsed = JSON.parse(remoteRow.configJson) as Partial<ProviderConfig>;
+			if (remoteRow.updatedAt && !remoteParsed.updatedAt) {
+				remoteParsed.updatedAt = remoteRow.updatedAt;
+			}
+		} catch {
+			remoteParsed = null;
+		}
+	}
+	const merged = mergeProviderConfigs(local, remoteParsed, DEFAULT_PROVIDER_CONFIG);
+	if (JSON.stringify(merged) !== JSON.stringify(local)) {
+		await saveProviderConfig(merged);
+	}
+	const hasAnyLocalKey = PROVIDER_KEY_FIELDS.some((k) => Boolean(merged[k]?.trim()));
+	const remoteDiffers = !remoteParsed || JSON.stringify(merged) !== JSON.stringify({ ...DEFAULT_PROVIDER_CONFIG, ...remoteParsed });
+	if (remoteDiffers && (hasAnyLocalKey || !remoteRow)) {
+		await pushCloudProviderConfig(merged, token).catch(() => {});
+	}
+	return merged;
 }
 
 let refreshPromise: Promise<string | null> | null = null;
@@ -505,6 +569,9 @@ export async function convexSyncBundle(): Promise<ConvexSyncResult> {
 				id: c.id,
 				title: c.title,
 				kind: c.kind,
+				...(c.mode !== undefined ? { mode: c.mode } : {}),
+				...(c.topicId !== undefined ? { topicId: c.topicId } : {}),
+				...(c.archived !== undefined ? { archived: c.archived } : {}),
 				createdAt: c.createdAt,
 				updatedAt: c.updatedAt,
 				...(c.version !== undefined ? { version: c.version } : {}),
@@ -515,7 +582,9 @@ export async function convexSyncBundle(): Promise<ConvexSyncResult> {
 					...(m.questionJson !== undefined ? { questionJson: m.questionJson } : {}),
 					...(m.answerJson !== undefined ? { answerJson: m.answerJson } : {}),
 					...(m.planJson !== undefined ? { planJson: m.planJson } : {}),
+					...(m.focusJson !== undefined ? { focusJson: m.focusJson } : {}),
 					...(m.thinking !== undefined ? { thinking: m.thinking } : {}),
+					...(m.agentStepsJson !== undefined ? { agentStepsJson: m.agentStepsJson } : {}),
 					...(m.attachmentJson !== undefined ? { attachmentJson: m.attachmentJson } : {}),
 					...(m.confidence !== undefined ? { confidence: m.confidence } : {}),
 					createdAt: m.createdAt,
@@ -578,6 +647,7 @@ export async function convexSyncBundle(): Promise<ConvexSyncResult> {
 			}
 			// Acknowledge ONLY opIds confirmed pushed
 			await acknowledgeSyncOps(pushRes.acknowledgedOpIds ?? opIds, local);
+			await syncCloudProviderConfig({ accessToken: bearer }).catch(() => {});
 			const remote = await callConvex<SyncBundle>("query", "sync:pullBundle", {}, bearer);
 			const pulled = await mergeRemoteBundle(remote);
 			await SecureStore.setItemAsync(LAST_CLOUD_SYNC_KEY, pushRes.syncedAt);

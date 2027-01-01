@@ -345,6 +345,7 @@ export interface ProviderConfig {
 	deepgramKey?: string;
 	cachedModels?: Partial<Record<ProviderId, string[]>>;
 	agent?: AgentConfig;
+	updatedAt?: string;
 }
 
 export interface DesktopSyncConfig {

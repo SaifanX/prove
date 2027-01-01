@@ -13,7 +13,7 @@
       "backgroundColor": "#141414"
     },
     "android": {
-      "package": "com.learnharness.mobile",
+      "package": "com.prove.mobile",
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",

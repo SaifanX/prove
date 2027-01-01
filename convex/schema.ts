@@ -29,6 +29,8 @@ export default defineSchema({
 		questionJson: v.optional(v.string()),
 		planJson: v.optional(v.string()),
 		answerJson: v.optional(v.string()),
+		agentStepsJson: v.optional(v.string()),
+		focusJson: v.optional(v.string()),
 		thinking: v.optional(v.string()),
 		attachmentJson: v.optional(v.string()),
 		confidence: v.optional(v.number()),
@@ -88,7 +90,17 @@ export default defineSchema({
 	studyEvents: defineTable({
 		userId: v.id("users"),
 		eventId: v.string(),
-		kind: v.union(v.literal("focus"), v.literal("review"), v.literal("chat")),
+		kind: v.union(
+			v.literal("focus"),
+			v.literal("review"),
+			v.literal("chat"),
+			v.literal("session_study"),
+			v.literal("intercept"),
+			v.literal("app_leave"),
+		),
+		dateKey: v.optional(v.string()),
+		minutes: v.optional(v.number()),
+		metaJson: v.optional(v.string()),
 		createdAt: v.string(),
 	})
 		.index("by_user", ["userId"])
@@ -143,6 +155,12 @@ export default defineSchema({
 		currentStep: v.number(),
 		goals: v.array(v.string()),
 		firstTopicId: v.optional(v.string()),
+		updatedAt: v.string(),
+	}).index("by_user", ["userId"]),
+
+	providerConfigs: defineTable({
+		userId: v.id("users"),
+		configJson: v.string(),
 		updatedAt: v.string(),
 	}).index("by_user", ["userId"]),
 });

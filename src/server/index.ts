@@ -78,6 +78,7 @@ export { antigravityInstallationResponse } from "./antigravity.ts";
 // The custom endpoint module (registers into piModels() + probes for models).
 // No import side effects; the boot sync lives in stores.ts.
 export * from "./custom-provider.ts";
+export { customAuthState, persistCustomAuth } from "./custom-provider-auth.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";
 export * from "./companion.ts";
 export * from "./sync.ts";

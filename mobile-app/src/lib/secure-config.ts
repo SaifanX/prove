@@ -61,7 +61,15 @@ export async function loadProviderConfig(): Promise<ProviderConfig> {
 }
 
 export async function saveProviderConfig(config: ProviderConfig): Promise<void> {
-	await SecureStore.setItemAsync(PROVIDER_KEY, JSON.stringify(config));
+	const withStamp: ProviderConfig = {
+		...config,
+		updatedAt: new Date().toISOString(),
+	};
+	await SecureStore.setItemAsync(PROVIDER_KEY, JSON.stringify(withStamp));
+}
+
+export async function clearLocalProviderConfig(): Promise<void> {
+	await SecureStore.deleteItemAsync(PROVIDER_KEY).catch(() => {});
 }
 
 export async function loadSyncConfig(): Promise<DesktopSyncConfig> {

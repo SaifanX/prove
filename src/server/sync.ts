@@ -157,7 +157,13 @@ function summarizeSyncedPlanText(planJson: string): string {
 	}
 }
 
-function extractMessageParts(msg: LhMessage): { text: string; questionJson?: string; planJson?: string; thinking?: string } {
+function extractMessageParts(msg: LhMessage): {
+	text: string;
+	questionJson?: string;
+	questionCallId?: string;
+	planJson?: string;
+	thinking?: string;
+} {
 	const raw = msg as { content?: unknown };
 	if (typeof raw.content === "string") {
 		return { text: stripLegacySyncThinkingSuffix(raw.content) };
@@ -166,21 +172,44 @@ function extractMessageParts(msg: LhMessage): { text: string; questionJson?: str
 	const texts: string[] = [];
 	const thinkings: string[] = [];
 	let questionJson: string | undefined;
+	let questionCallId: string | undefined;
 	let planJson: string | undefined;
 
 	for (const p of raw.content) {
 		if (!p || typeof p !== "object") continue;
-		const part = p as { type?: string; text?: string; thinking?: string; name?: string; arguments?: Record<string, unknown> };
+		const part = p as {
+			id?: string;
+			type?: string;
+			text?: string;
+			thinking?: string;
+			name?: string;
+			arguments?: Record<string, unknown>;
+		};
 		if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
 			texts.push(stripLegacySyncThinkingSuffix(part.text.trim()));
 		} else if (part.type === "thinking" && typeof part.thinking === "string" && part.thinking.trim()) {
 			thinkings.push(part.thinking.trim());
 		} else if (part.type === "toolCall" && part.name && part.arguments) {
 			const args = part.arguments;
-			if ((part.name === "plan" || part.name === "update_plan" || part.name === "set_plan")) {
+			if (
+				part.name === "plan" ||
+				part.name === "plan_init" ||
+				part.name === "plan_update" ||
+				part.name === "update_plan" ||
+				part.name === "set_plan"
+			) {
 				const normalized = normalizeDesktopPlan(args);
 				if (normalized) planJson = normalized;
-			} else if ((part.name === "quiz" || part.name === "probe" || part.name === "ask_user_question" || part.name === "explain" || part.name === "recall") && typeof args.question === "string") {
+			} else if (
+				(part.name === "quiz" ||
+					part.name === "probe" ||
+					part.name === "ask_user_question" ||
+					part.name === "explain" ||
+					part.name === "recall" ||
+					part.name === "problem" ||
+					part.name === "practice_problem") &&
+				typeof args.question === "string"
+			) {
 				const rawOpts = Array.isArray(args.options) ? args.options : undefined;
 				const optionValues = rawOpts?.map((o) => {
 					if (typeof o === "string") return o;
@@ -217,6 +246,7 @@ function extractMessageParts(msg: LhMessage): { text: string; questionJson?: str
 					: typeof args.correctAnswer === "string" && qType === "explain"
 						? args.correctAnswer
 						: undefined;
+				questionCallId = typeof part.id === "string" ? part.id : undefined;
 				questionJson = JSON.stringify({
 					type: qType,
 					question: args.question,
@@ -235,26 +265,99 @@ function extractMessageParts(msg: LhMessage): { text: string; questionJson?: str
 	return {
 		text: texts.filter(Boolean).join("\n\n").trim(),
 		questionJson,
+		questionCallId,
 		planJson,
 		...(thinkings.length > 0 ? { thinking: thinkings.join("\n\n") } : {}),
 	};
 }
 
-function toSyncChat(record: ChatRecord): SyncChat {
+function buildAnswerJsonFromToolResult(
+	toolResult: Record<string, unknown>,
+	questionJson: string,
+): string | undefined {
+	try {
+		const q = JSON.parse(questionJson) as { options?: unknown[] };
+		const opts = Array.isArray(q.options)
+			? q.options.map((o) => (typeof o === "string" ? o : String((o as { label?: unknown; value?: unknown })?.label ?? (o as { value?: unknown })?.value ?? "")))
+			: [];
+		const details = (toolResult.details && typeof toolResult.details === "object"
+			? toolResult.details
+			: {}) as Record<string, unknown>;
+		const contentArr = Array.isArray(toolResult.content) ? toolResult.content : [];
+		const contentText = contentArr
+			.map((c) => (c && typeof c === "object" && typeof (c as { text?: unknown }).text === "string" ? (c as { text: string }).text : ""))
+			.join("\n")
+			.trim();
+		const dontKnow =
+			details.dontKnow === true ||
+			details.outcome === "dismissed" ||
+			/i don't know|skipped/i.test(contentText);
+
+		const pickedIndices: number[] = [];
+		const rawSelected = Array.isArray(details.selected)
+			? details.selected
+			: typeof details.selected === "string"
+				? [details.selected]
+				: typeof details.answer === "string"
+					? [details.answer]
+					: [];
+		for (const sel of rawSelected) {
+			const idx = opts.findIndex((o) => o === String(sel));
+			if (idx >= 0) pickedIndices.push(idx);
+		}
+		if (pickedIndices.length === 0 && contentText && opts.length > 0) {
+			const idx = opts.findIndex((o) => contentText.includes(o));
+			if (idx >= 0) pickedIndices.push(idx);
+		}
+
+		const customText =
+			pickedIndices.length === 0 && !dontKnow
+				? (typeof details.text === "string"
+						? details.text
+						: typeof details.answer === "string"
+							? details.answer
+							: contentText)
+				: undefined;
+
+		return JSON.stringify({
+			pickedIndices,
+			dontKnow,
+			...(customText ? { customText } : {}),
+			...(typeof details.thinking === "string" && details.thinking ? { thinking: details.thinking } : {}),
+			...(typeof details.confidence === "number" ? { confidence: details.confidence } : {}),
+		});
+	} catch {
+		return undefined;
+	}
+}
+
+export function toSyncChat(record: ChatRecord): SyncChat {
+	// Map toolResult answers back by toolCallId so answered Desktop questions stay answered cleanly on mobile
+	const toolResultByCallId = new Map<string, Record<string, unknown>>();
+	for (const msg of record.messages) {
+		const m = msg as { role?: string; toolCallId?: unknown };
+		if (m.role === "toolResult" && typeof m.toolCallId === "string" && m.toolCallId) {
+			toolResultByCallId.set(m.toolCallId, msg as unknown as Record<string, unknown>);
+		}
+	}
+
 	const messages: SyncMessage[] = [];
 	for (const msg of record.messages) {
 		const m = msg as { role?: string; timestamp?: number; id?: string };
 		if (m.role !== "user" && m.role !== "assistant") continue;
-		const { text, questionJson, planJson, thinking } = extractMessageParts(msg);
+		const { text, questionJson, questionCallId, planJson, thinking } = extractMessageParts(msg);
 		if (!text && !questionJson && !planJson) continue;
 		const id = typeof m.id === "string" && m.id ? m.id : `${record.id}_${messages.length}`;
 		const createdAt = typeof m.timestamp === "number" ? new Date(m.timestamp).toISOString() : record.updatedAt;
+		const tr = questionCallId ? toolResultByCallId.get(questionCallId) : undefined;
+		const answerJson = tr && questionJson ? buildAnswerJsonFromToolResult(tr, questionJson) : undefined;
 		messages.push({
 			id,
 			role: m.role,
 			text: text || (planJson ? "Learning Plan" : "Question"),
 			createdAt,
 			...(questionJson ? { questionJson } : {}),
+			...(answerJson ? { answerJson } : {}),
 			...(planJson ? { planJson } : {}),
 			...(thinking ? { thinking } : {}),
 		});
@@ -269,29 +372,79 @@ function toSyncChat(record: ChatRecord): SyncChat {
 	};
 }
 
-function toNativeMessage(m: SyncMessage): LhMessage {
+export function toNativeMessage(m: SyncMessage): LhMessage {
 	const timestamp = Date.parse(m.createdAt) || Date.now();
-	const parts: string[] = [];
-	if (m.text.trim()) parts.push(stripLegacySyncThinkingSuffix(m.text));
-	if (m.role === "assistant" && m.planJson && !m.text.trim()) {
-		parts.push(summarizeSyncedPlanText(m.planJson));
-	}
-	if (m.role === "assistant" && m.questionJson) {
-		const qSummary = summarizeSyncedQuestionText(m.questionJson);
-		if (qSummary && !parts.some((p) => p.includes(qSummary.slice(0, 40)))) {
-			parts.push(qSummary);
-		}
-	}
-	const visibleText = parts.join("\n\n").trim() || m.text || (m.role === "assistant" ? "Assistant response" : "");
+	const visibleText = stripLegacySyncThinkingSuffix(m.text).trim() || (m.role === "assistant" ? "" : "");
 
 	if (m.role === "user") {
-		return { id: m.id, role: "user", content: visibleText, timestamp } as unknown as LhMessage;
+		return { id: m.id, role: "user", content: visibleText || m.text, timestamp } as unknown as LhMessage;
 	}
+
 	const content: Record<string, unknown>[] = [];
 	if (m.thinking?.trim()) {
 		content.push({ type: "thinking", thinking: m.thinking.trim() });
 	}
-	content.push({ type: "text", text: visibleText });
+	if (m.planJson) {
+		try {
+			const p = JSON.parse(m.planJson) as {
+				title?: string;
+				steps?: { id?: string; label?: string; status?: string; parents?: string[] }[];
+			};
+			if (Array.isArray(p.steps) && p.steps.length > 0) {
+				const edges: { from: string; to: string }[] = [];
+				const nodes = p.steps.map((s, idx) => {
+					const id = s.id || String(idx + 1);
+					for (const pid of s.parents ?? []) edges.push({ from: pid, to: id });
+					return { id, label: s.label || `Step ${idx + 1}`, status: s.status || "pending" };
+				});
+				content.push({
+					type: "toolCall",
+					id: `${m.id}_plan`,
+					name: "plan_init",
+					arguments: { title: p.title || "Learning Plan", nodes, edges },
+				});
+			}
+		} catch { /* fall back to text */ }
+	}
+	if (visibleText && visibleText !== "Learning Plan" && visibleText !== "Question") {
+		content.push({ type: "text", text: visibleText });
+	} else if (content.length === 0 && visibleText) {
+		content.push({ type: "text", text: visibleText });
+	}
+	if (m.questionJson) {
+		try {
+			const q = JSON.parse(m.questionJson) as {
+				type?: string;
+				question?: string;
+				details?: string;
+				options?: string[];
+				correctIndex?: number;
+				correctIndices?: number[];
+				explanation?: string;
+			};
+			if (q.question) {
+				const toolName = q.type === "explain" ? "explain" : q.type === "ask" ? "ask_user_question" : "quiz";
+				content.push({
+					type: "toolCall",
+					id: `${m.id}_q`,
+					name: toolName,
+					arguments: {
+						type: q.type || "quiz",
+						question: q.question,
+						...(q.details ? { details: q.details } : {}),
+						...(q.options?.length ? { options: q.options } : {}),
+						...(typeof q.correctIndex === "number" && q.options?.[q.correctIndex]
+							? { correctAnswer: q.options[q.correctIndex] }
+							: {}),
+						...(q.explanation ? { explanation: q.explanation } : {}),
+					},
+				});
+			}
+		} catch { /* ignore */ }
+	}
+	if (content.length === 0) {
+		content.push({ type: "text", text: visibleText || "Assistant response" });
+	}
 	return {
 		id: m.id,
 		role: "assistant",

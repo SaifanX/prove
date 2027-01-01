@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { isValidSyncBundle, mergeSyncChat, mergeSyncFlashcard, mergeSyncMessages, type SyncChat, type SyncFlashcard } from "../src/core/sync.ts";
+import { toNativeMessage, toSyncChat } from "../src/server/sync.ts";
 
 describe("LAN sync pure merge helpers", () => {
 	it("merges messages by id without duplicates in chronological order", () => {
@@ -55,5 +56,87 @@ describe("LAN sync pure merge helpers", () => {
 		assert.equal(isValidSyncBundle({ version: 1, exportedAt: "now", chats: [], nodes: [], chains: [], flashcards: [] }), true);
 		assert.equal(isValidSyncBundle({ version: 2 }), false);
 		assert.equal(isValidSyncBundle(null), false);
+	});
+
+	it("preserves plan_init, quiz tool calls, and toolResult answers across desktop <-> sync round-trip", () => {
+		const record = {
+			id: "chat_roundtrip_1",
+			title: "Calculus Plan & Quiz",
+			kind: "learn",
+			createdAt: "2027-01-01T10:00:00.000Z",
+			updatedAt: "2027-01-01T10:05:00.000Z",
+			messages: [
+				{
+					id: "m_plan",
+					role: "assistant",
+					timestamp: 1798797600000,
+					content: [
+						{ type: "thinking", thinking: "Structuring the roadmap" },
+						{ type: "text", text: "Here is your plan." },
+						{
+							type: "toolCall",
+							id: "tc_plan_1",
+							name: "plan_init",
+							arguments: {
+								title: "Derivatives",
+								nodes: [
+									{ id: "n1", label: "Limits", status: "done" },
+									{ id: "n2", label: "Power Rule", status: "current", parents: ["n1"] },
+								],
+							},
+						},
+					],
+				},
+				{
+					id: "m_quiz",
+					role: "assistant",
+					timestamp: 1798797610000,
+					content: [
+						{
+							type: "toolCall",
+							id: "tc_q_1",
+							name: "quiz",
+							arguments: {
+								question: "What is d/dx (x^3)?",
+								options: ["3x^2", "x^2", "3x"],
+								correctIndex: 0,
+								explanation: "Apply power rule.",
+							},
+						},
+					],
+				},
+				{
+					id: "m_ans",
+					role: "toolResult",
+					toolCallId: "tc_q_1",
+					toolName: "quiz",
+					timestamp: 1798797620000,
+					content: [{ type: "text", text: "Answer: 3x^2 · Confidence: 90%" }],
+					details: {
+						pickedIndices: [0],
+						confidence: 90,
+						thinking: "n*x^(n-1)",
+					},
+				},
+			],
+		} as unknown as Parameters<typeof toSyncChat>[0];
+
+		const synced = toSyncChat(record);
+		assert.equal(synced.messages.length, 2);
+		const planMsg = synced.messages[0]!;
+		assert.ok(planMsg.planJson);
+		assert.equal(JSON.parse(planMsg.planJson!).steps.length, 2);
+		assert.equal(planMsg.thinking, "Structuring the roadmap");
+
+		const quizMsg = synced.messages[1]!;
+		assert.ok(quizMsg.questionJson);
+		assert.ok(quizMsg.answerJson);
+		assert.deepEqual(JSON.parse(quizMsg.answerJson!).pickedIndices, [0]);
+
+		// Converting back to Desktop LhMessage emits toolCall blocks (not plain-text flattening)
+		const nativePlan = toNativeMessage(planMsg) as unknown as { content: { type: string; name?: string }[] };
+		assert.ok(nativePlan.content.some((b) => b.type === "toolCall" && b.name === "plan_init"));
+		const nativeQuiz = toNativeMessage(quizMsg) as unknown as { content: { type: string; name?: string }[] };
+		assert.ok(nativeQuiz.content.some((b) => b.type === "toolCall" && b.name === "quiz"));
 	});
 });

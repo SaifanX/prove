@@ -1,7 +1,14 @@
 import { NextResponse } from "next/server";
 import { fetchMutation, fetchQuery } from "convex/nextjs";
 import { convexAuthNextjsAccessToken } from "@/src/lib/convexAuth";
-import { exportSyncBundle, mergeSyncBundle } from "@/src/server";
+import {
+	customAuthState,
+	exportSyncBundle,
+	keyValue,
+	mergeSyncBundle,
+	readSettingsRecord,
+	saveKey,
+} from "@/src/server";
 import type { SyncBundle } from "@/src/core";
 import { api } from "../../../convex/_generated/api.js";
 
@@ -93,9 +100,62 @@ export async function POST() {
 		const remote = await fetchQuery(api.sync.pullBundle, {}, { token });
 		const merged = mergeSyncBundle(remote as SyncBundle);
 
+		let keysSynced = false;
+		try {
+			const KEY_MAP = [
+				["GEMINI_API_KEY", "geminiKey"],
+				["OPENAI_API_KEY", "openaiKey"],
+				["ANTHROPIC_API_KEY", "anthropicKey"],
+				["TAVILY_API_KEY", "tavilyKey"],
+				["GROQ_API_KEY", "groqKey"],
+				["DEEPGRAM_API_KEY", "deepgramKey"],
+			] as const;
+			const remoteCfgRow = await fetchQuery(api.sync.loadCloudProviderConfig, {}, { token });
+			const remoteCfg: Record<string, unknown> = remoteCfgRow?.configJson
+				? (JSON.parse(remoteCfgRow.configJson) as Record<string, unknown>)
+				: {};
+			const mergedCfg: Record<string, unknown> = { ...remoteCfg };
+			let shouldPushCloud = false;
+
+			for (const [envVar, field] of KEY_MAP) {
+				const localVal = keyValue(envVar)?.trim() || "";
+				const remoteVal = typeof remoteCfg[field] === "string" ? (remoteCfg[field] as string).trim() : "";
+				if (!localVal && remoteVal) {
+					saveKey(envVar, remoteVal);
+					keysSynced = true;
+				} else if (localVal && localVal !== remoteVal) {
+					mergedCfg[field] = localVal;
+					shouldPushCloud = true;
+				}
+			}
+			const localCustomKey = customAuthState(true).key?.trim() || "";
+			const localCustomUrl = readSettingsRecord()?.customProvider?.baseUrl?.trim() || "";
+			if (localCustomKey && localCustomKey !== remoteCfg.customKey) {
+				mergedCfg.customKey = localCustomKey;
+				shouldPushCloud = true;
+			}
+			if (localCustomUrl && localCustomUrl !== remoteCfg.customBaseUrl) {
+				mergedCfg.customBaseUrl = localCustomUrl;
+				shouldPushCloud = true;
+			}
+			if (shouldPushCloud) {
+				const updatedAt = new Date().toISOString();
+				mergedCfg.updatedAt = updatedAt;
+				await fetchMutation(
+					api.sync.saveCloudProviderConfig,
+					{ configJson: JSON.stringify(mergedCfg), updatedAt },
+					{ token },
+				);
+				keysSynced = true;
+			}
+		} catch {
+			// Best-effort key sync; never block chat/graph sync
+		}
+
 		return NextResponse.json({
 			ok: true,
 			syncedAt: pushRes.syncedAt,
+			keysSynced,
 			pushed: {
 				chats: pushRes.chatsMerged,
 				nodes: pushRes.nodesMerged,

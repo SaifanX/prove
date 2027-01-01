@@ -51,6 +51,7 @@ import {
 	convexSyncBundle,
 	getCloudSyncStatus,
 	loadLastCloudSync,
+	pushCloudProviderConfig,
 	subscribeCloudSyncStatus,
 	type CloudSyncSnapshot,
 	type ConvexSession,
@@ -179,10 +180,16 @@ export function SettingsScreen({
 	}, []);
 
 	const save = useCallback(async (nextCfg = cfg, label = "Settings saved") => {
-		await saveProviderConfig(nextCfg);
-		setSavedSnapshot(JSON.stringify(nextCfg));
-		dialog.toast(label, "success");
-	}, [cfg, dialog]);
+		const stamped: ProviderConfig = { ...nextCfg, updatedAt: new Date().toISOString() };
+		setCfg(stamped);
+		await saveProviderConfig(stamped);
+		setSavedSnapshot(JSON.stringify(stamped));
+		let pushedCloud = false;
+		if (session) {
+			pushedCloud = await pushCloudProviderConfig(stamped).catch(() => false);
+		}
+		dialog.toast(pushedCloud ? `${label} · Cloud` : label, "success");
+	}, [cfg, dialog, session]);
 
 	const promptUnsavedThen = useCallback((proceed: () => void) => {
 		if (!isDirty) {
@@ -478,6 +485,16 @@ export function SettingsScreen({
 			{section === "providers" && (
 				<>
 					{renderBackHeader("Providers")}
+					<View style={[styles.group, { backgroundColor: theme.surface, borderColor: session ? theme.border : theme.hairline }]}>
+						<View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+							<Cloud color={session ? theme.success : theme.textMuted} size={15} />
+							<Text style={[styles.hint, { color: session ? theme.text : theme.textMuted, flex: 1 }]}>
+								{session
+									? `Cloud Key Vault active for ${session.username}. Keys save to Prove Cloud and sync across devices.`
+									: "Offline mode — sign in to store and sync API keys in Prove Cloud."}
+							</Text>
+						</View>
+					</View>
 					<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
 						<View style={styles.rowBetween}>
 							<Text style={[styles.groupLabel, { color: theme.textMuted }]}>MODEL API KEYS</Text>

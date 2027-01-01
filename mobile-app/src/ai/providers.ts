@@ -564,7 +564,7 @@ export function sanitizeMessageForDisplay(msg: Pick<SyncMessage, "text" | "quest
 	focusAction?: FocusActionBlock;
 } {
 	const rawText = msg.text ?? "";
-	const looksRaw = /<\/?(?:thinking|problem|lh_plan|lh_question|lh_nodes|lh_focus)>|```json\s*\{\s*"(?:type|title|question|steps|nodes|action)"|\n\s*\{\s*"(?:type|title|question|steps|nodes|action)"/i.test(rawText);
+	const looksRaw = /<\/?(?:thinking|problem|lh_plan|lh_question|lh_nodes|lh_focus)>|```json\s*\{\s*"(?:type|title|question|steps|nodes|action)"|(?:^|\n)\s*\{\s*"(?:type|title|question|steps|nodes|action)"/i.test(rawText);
 	if (!looksRaw) {
 		return { text: rawText };
 	}
