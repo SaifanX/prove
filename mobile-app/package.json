@@ -12,6 +12,7 @@
     "build:apk": "eas build -p android --profile preview"
   },
   "dependencies": {
+    "@assistant-ui/react-native": "^0.1.54",
     "@react-navigation/material-top-tabs": "^7.8.5",
     "@react-navigation/native": "^7.5.5",
     "expo": "^58.1.5",

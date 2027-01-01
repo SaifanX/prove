@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Image, LayoutAnimation, Pressable, StyleSheet, Text, View } from "react-native";
-import { BookmarkPlus, Check, ChevronDown, ChevronRight, Copy, FileText, Layers, MessageSquareQuote, RefreshCw } from "lucide-react-native";
+import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { BookmarkPlus, Check, Copy, FileText, Layers, MessageSquareQuote, RefreshCw } from "lucide-react-native";
 import { sanitizeMessageForDisplay } from "../ai/providers";
+import { MobileToolTimeline } from "../components/AssistantElements";
 import { MarkdownText } from "../components/MarkdownText";
 import { PlanGraphBlock } from "../components/PlanGraphBlock";
 import { parseAttachmentJson } from "../lib/attachments";
 import { InlineAttachmentCard } from "./InlineAttachmentCard";
-import { haptic } from "../lib/haptics";
 import { useTheme } from "../theme/themes";
 import type { AgentStepItem, PlanBlockData, StructuredQuestion, SyncMessage } from "../types";
 import { QuestionCard } from "./QuestionCard";
@@ -44,7 +44,6 @@ export const MessageRow = React.memo(function MessageRow({
 	onFocusPlanStep?: (label: string, index: number) => void;
 }) {
 	const { theme } = useTheme();
-	const [showThinking, setShowThinking] = useState(false);
 	const [copied, setCopied] = useState(false);
 	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -112,12 +111,6 @@ export const MessageRow = React.memo(function MessageRow({
 
 	const savedAnswer = parseSavedAnswer(item.answerJson);
 	const isAnsweredOrDismissed = alreadyAnswered || Boolean(savedAnswer);
-	const hasReasoningOrSteps = Boolean(item.thinking) || agentSteps.length > 0;
-	const dropdownLabel = item.thinking && agentSteps.length > 0
-		? `Thinking · ${agentSteps.length} step${agentSteps.length === 1 ? "" : "s"}`
-		: item.thinking
-			? "Agent thinking"
-			: `Agent steps (${agentSteps.length})`;
 
 	return (
 		<View
@@ -126,73 +119,7 @@ export const MessageRow = React.memo(function MessageRow({
 				isFindHighlighted && { borderLeftWidth: 2, borderLeftColor: theme.accent, paddingLeft: 10 },
 			]}
 		>
-			{hasReasoningOrSteps ? (
-				<Pressable
-					onPress={() => {
-						haptic.select();
-						LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-						setShowThinking((v) => !v);
-					}}
-					style={[styles.thinkingBox, { borderColor: theme.hairline, backgroundColor: theme.surface }]}
-				>
-					<View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-						<View style={{ flexDirection: "row", alignItems: "center", gap: 5, flex: 1 }}>
-							{showThinking ? <ChevronDown color={theme.textMuted} size={13} /> : <ChevronRight color={theme.textMuted} size={13} />}
-							<Text style={{ fontSize: 11, fontWeight: "600", color: theme.textMuted }} numberOfLines={1}>
-								{dropdownLabel}
-							</Text>
-						</View>
-						<Text style={{ fontSize: 10, color: theme.textMuted }}>
-							{showThinking ? "Hide" : "Expand"}
-						</Text>
-					</View>
-					{showThinking ? (
-						<View style={{ marginTop: 8, gap: 6 }}>
-							{agentSteps.length > 0 && (
-								<View style={{ gap: 4 }}>
-									{agentSteps.map((st, sIdx) => (
-										<View key={`${st.label}-${sIdx}`} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-											<View
-												style={{
-													width: 6,
-													height: 6,
-													borderRadius: 99,
-													backgroundColor:
-														st.status === "error"
-															? theme.error
-															: st.status === "active"
-																? theme.accent
-																: theme.success,
-												}}
-											/>
-											<Text style={{ fontSize: 11, fontWeight: "600", color: theme.text }}>{st.label}</Text>
-											{st.detail ? (
-												<Text style={{ fontSize: 11, color: theme.textMuted, flex: 1 }} numberOfLines={1}>
-													· {st.detail}
-												</Text>
-											) : null}
-										</View>
-									))}
-								</View>
-							)}
-							{item.thinking ? (
-								<Text
-									selectable
-									style={{
-										fontSize: 12,
-										lineHeight: 18,
-										color: theme.textMuted,
-										fontStyle: "italic",
-										...(agentSteps.length > 0 ? { borderTopWidth: 1, borderTopColor: theme.hairline, paddingTop: 6 } : {}),
-									}}
-								>
-									{item.thinking}
-								</Text>
-							) : null}
-						</View>
-					) : null}
-				</Pressable>
-			) : null}
+			<MobileToolTimeline steps={agentSteps} thinking={item.thinking} />
 			{parsedPlan && (
 				<PlanGraphBlock
 					plan={parsedPlan}

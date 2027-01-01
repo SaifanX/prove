@@ -14,6 +14,7 @@ import {
 	X,
 } from "lucide-react-native";
 import { LhMark } from "./LhMark";
+import { ThreadListPrimitive } from "@assistant-ui/react-native";
 import { haptic } from "../lib/haptics";
 import { useTheme } from "../theme/themes";
 import type { CloudSyncSnapshot, ConvexSession } from "../lib/convex-auth";
@@ -150,6 +151,7 @@ export function AssistantThreadDrawer({
 				]}
 			>
 				<SafeAreaView style={{ flex: 1 }} edges={["top", "bottom"]}>
+				<ThreadListPrimitive.Root style={{ flex: 1 }}>
 					{/* Sidebar Header (assistant-ui SidebarHeader rail) */}
 					<View style={styles.header}>
 						<View style={styles.brandRow}>
@@ -168,23 +170,22 @@ export function AssistantThreadDrawer({
 					</View>
 
 					{/* Assistant-UI primary New Thread action */}
-					<Pressable
-						onPress={() => {
-							haptic.tap();
-							onNewThread();
-						}}
-						style={({ pressed }) => [
-							styles.newThreadBtn,
-							{
-								backgroundColor: theme.surface,
-								borderColor: theme.border,
-								opacity: pressed ? 0.8 : 1,
-							},
-						]}
-					>
-						<Plus color={theme.text} size={15} />
-						<Text style={[styles.newThreadText, { color: theme.text }]}>New Thread</Text>
-					</Pressable>
+					<ThreadListPrimitive.New asChild>
+						<Pressable
+							onPress={() => haptic.tap()}
+							style={({ pressed }) => [
+								styles.newThreadBtn,
+								{
+									backgroundColor: theme.surface,
+									borderColor: theme.border,
+									opacity: pressed ? 0.8 : 1,
+								},
+							]}
+						>
+							<Plus color={theme.text} size={15} />
+							<Text style={[styles.newThreadText, { color: theme.text }]}>New Thread</Text>
+						</Pressable>
+					</ThreadListPrimitive.New>
 
 					{/* Thread Search + Segmented Kind Filter */}
 					<View style={styles.filterBlock}>
@@ -347,6 +348,7 @@ export function AssistantThreadDrawer({
 							<Settings color={theme.textMuted} size={16} />
 						</Pressable>
 					</View>
+				</ThreadListPrimitive.Root>
 				</SafeAreaView>
 			</Animated.View>
 		</View>

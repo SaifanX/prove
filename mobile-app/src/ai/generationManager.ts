@@ -12,13 +12,27 @@ import type { AgentStepItem, ChatAttachment, SyncChat, SyncGraphNode, SyncMessag
 import { callAiProvider, getActiveModelLabel } from "./providers";
 import { buildToolContext } from "./tools";
 
+export interface StoppedRunSnapshot {
+	partialText: string;
+	partialThinking: string;
+	steps: AgentStepItem[];
+	retryText: string;
+	thinking?: string;
+	confidence?: number;
+	replaceAssistantId?: string;
+	stoppedAt: number;
+}
+
 export interface ChatRunState {
 	chatId: string;
 	sending: boolean;
+	startedAt?: number | null;
+	completedAt?: number | null;
 	streamingText: string;
 	streamingThinking: string;
 	liveSteps: AgentStepItem[];
 	lastToolNote: string | null;
+	stoppedRun?: StoppedRunSnapshot | null;
 	lastError: {
 		message: string;
 		retryText: string;
@@ -54,6 +68,11 @@ const runs = new Map<string, ChatRunState>();
 const listeners = new Map<string, Set<Listener>>();
 const abortSignals = new Map<string, { aborted: boolean; onAbort?: () => void }>();
 
+const activeTurnParams = new Map<
+	string,
+	Pick<RunTurnParams, "userText" | "thinking" | "confidence" | "replaceAssistantId">
+>();
+
 function emit(chatId: string): void {
 	const state = getChatRunState(chatId);
 	const set = listeners.get(chatId);
@@ -66,10 +85,13 @@ export function getChatRunState(chatId: string): ChatRunState {
 		runs.get(chatId) ?? {
 			chatId,
 			sending: false,
+			startedAt: null,
+			completedAt: null,
 			streamingText: "",
 			streamingThinking: "",
 			liveSteps: [],
 			lastToolNote: null,
+			stoppedRun: null,
 			lastError: null,
 		}
 	);
@@ -96,6 +118,13 @@ export function clearChatRunError(chatId: string): void {
 	emit(chatId);
 }
 
+export function dismissStoppedRun(chatId: string): void {
+	const cur = runs.get(chatId);
+	if (!cur || !cur.stoppedRun) return;
+	runs.set(chatId, { ...cur, stoppedRun: null });
+	emit(chatId);
+}
+
 export function abortChatRun(chatId: string): void {
 	const sig = abortSignals.get(chatId);
 	if (sig) {
@@ -104,13 +133,29 @@ export function abortChatRun(chatId: string): void {
 		abortSignals.delete(chatId);
 	}
 	const cur = runs.get(chatId);
+	const params = activeTurnParams.get(chatId);
 	if (cur) {
 		runs.set(chatId, {
 			...cur,
 			sending: false,
+			completedAt: Date.now(),
 			streamingText: "",
 			streamingThinking: "",
 			liveSteps: [],
+			stoppedRun: params
+				? {
+						partialText: cur.streamingText,
+						partialThinking: cur.streamingThinking,
+						steps: cur.liveSteps.map((s) =>
+							s.status === "active" ? { ...s, status: "done" as const } : s,
+						),
+						retryText: params.userText,
+						thinking: params.thinking,
+						confidence: params.confidence,
+						replaceAssistantId: params.replaceAssistantId,
+						stoppedAt: Date.now(),
+					}
+				: null,
 		});
 		emit(chatId);
 	}
@@ -129,6 +174,12 @@ export async function startChatRun(params: RunTurnParams): Promise<{
 
 	const signal: { aborted: boolean; onAbort?: () => void } = { aborted: false };
 	abortSignals.set(chatId, signal);
+	activeTurnParams.set(chatId, {
+		userText,
+		thinking,
+		confidence,
+		replaceAssistantId: params.replaceAssistantId,
+	});
 
 	const update = (patch: Partial<ChatRunState>) => {
 		const prev = getChatRunState(chatId);
@@ -138,9 +189,12 @@ export async function startChatRun(params: RunTurnParams): Promise<{
 
 	update({
 		sending: true,
+		startedAt: Date.now(),
+		completedAt: null,
 		streamingText: "",
 		streamingThinking: "",
 		liveSteps: [{ label: "Preparing turn", detail: "Reading lesson history", status: "active" }],
+		stoppedRun: null,
 		lastError: null,
 	});
 
@@ -290,9 +344,11 @@ export async function startChatRun(params: RunTurnParams): Promise<{
 		scheduleCloudSync();
 		update({
 			sending: false,
+			completedAt: Date.now(),
 			streamingText: "",
 			streamingThinking: "",
 			liveSteps: [],
+			stoppedRun: null,
 			lastError: null,
 		});
 		params.onDataChanged?.(addedNodes);
@@ -302,6 +358,7 @@ export async function startChatRun(params: RunTurnParams): Promise<{
 		if (message === "Stopped.") {
 			update({
 				sending: false,
+				completedAt: Date.now(),
 				streamingText: "",
 				streamingThinking: "",
 				liveSteps: [],
@@ -310,9 +367,11 @@ export async function startChatRun(params: RunTurnParams): Promise<{
 		} else {
 			update({
 				sending: false,
+				completedAt: Date.now(),
 				streamingText: "",
 				streamingThinking: "",
 				liveSteps: [],
+				stoppedRun: null,
 				lastError: {
 					message,
 					retryText: userText,
@@ -326,5 +385,6 @@ export async function startChatRun(params: RunTurnParams): Promise<{
 		return { ok: false, addedNodes: [] };
 	} finally {
 		abortSignals.delete(chatId);
+		activeTurnParams.delete(chatId);
 	}
 }

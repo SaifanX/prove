@@ -3,6 +3,9 @@
 import { createContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { usePathname } from "next/navigation";
+import { AssistantRuntimeProvider } from "@assistant-ui/react";
+import { useProveDesktopRuntime } from "@/components/assistant-ui/use-prove-desktop-runtime";
+import { ProveAgentStatus, ProveErrorState, ProveStoppedRun } from "@/components/assistant-ui/prove-elements";
 import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
 import { SessionKindTag } from "./session-kind-icon";
@@ -540,7 +543,11 @@ export function Chat({
 	// LOCAL view also detaches first — stop() settles the client instantly
 	// and keeps the partial; the server-side partial persists via the
 	// abort's own onFinish. Inert when nothing runs (busyRef gate).
+	const [stoppedRun, setStoppedRun] = useState(false);
+	const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
+
 	const abortInFlightTurn = useCallback(() => {
+		if (busyRef.current) setStoppedRun(true);
 		if (localStreamRef.current) stop();
 		void fetch("/api/activity/abort", {
 			method: "POST",
@@ -1373,7 +1380,37 @@ export function Chat({
 	// "error" too: a dropped stream leaves the model there, and send()
 	// recovers from it. Later compaction requires new input instead.
 	const retryable = !pluginReadOnly && !pluginOwnsDock && (status === "ready" || status === "error") && !busy && !compacting && endsInFailedTurn(nativeMessages);
-	const retryFailedTurn = () => { if (canStartModelWork()) retryFailedResponse(send, draftRef); };
+	const retryFailedTurn = () => {
+		if (canStartModelWork()) {
+			setStoppedRun(false);
+			retryFailedResponse(send, draftRef);
+		}
+	};
+
+	useEffect(() => {
+		if (busy || compacting) {
+			setStoppedRun(false);
+			setRunStartedAt((prev) => prev ?? Date.now());
+		} else {
+			setRunStartedAt(null);
+		}
+	}, [busy, compacting]);
+
+	const assistantRuntime = useProveDesktopRuntime({
+		messages,
+		busy,
+		error: error ?? null,
+		stopped: stoppedRun && !busy && !error,
+		onSendText: async (text) => {
+			await prepareText(text);
+		},
+		onReloadFailed: async () => {
+			retryFailedTurn();
+		},
+		onAbortTurn: async () => {
+			abortInFlightTurn();
+		},
+	});
 	const readOnlyNotice = kindUnavailable === null ? null : (
 		<p role="status" data-testid="session-kind-unavailable" className="pointer-events-auto rounded-sm border border-border bg-card px-4 py-3 font-ui text-sm text-muted-foreground">
 			This session is read-only. {kindUnavailable}
@@ -2233,15 +2270,24 @@ export function Chat({
 	// leaving a row, so neither can commit a rule.
 	if (compacting) transcriptTail.push({ key: "compacting", kind: "work", provisional: true, node: <TranscriptWorkingNote label="Compacting context" /> });
 	if (status === "submitted" || turnInFlight) transcriptTail.push({ key: "working", kind: "work", provisional: true, node: <PendingTurnIndicator evaluating={evaluating} /> });
+	if (!busy && stoppedRun && !error) transcriptTail.push({ key: "stopped", kind: "block", node: (
+		<ProveStoppedRun
+			onContinue={retryable ? retryFailedTurn : undefined}
+			onDismiss={() => setStoppedRun(false)}
+		/>
+	) });
 	if (openingError) transcriptTail.push({ key: "opening-error", kind: "block", node: <p role="alert" className="text-sm text-destructive">{openingError}</p> });
 	if (error) transcriptTail.push({ key: "error", kind: "block", node: (
-		<div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">
-			<span>Something went wrong: {error.message}</span>
-			{retryable && <Button variant="outline" size="xs" data-testid="retry-failed-turn" onClick={retryFailedTurn}>Retry</Button>}
-		</div>
+		<ProveErrorState
+			message={error.message}
+			retryable={retryable}
+			onRetry={retryFailedTurn}
+			onOpenSetup={() => setSetupOpen(true)}
+		/>
 	) });
 
 	return (
+		<AssistantRuntimeProvider runtime={assistantRuntime}>
 		<ChatActionsContext.Provider
 			value={{
 				chatId,
@@ -2382,6 +2428,13 @@ export function Chat({
 								<span className="hidden sm:inline">Structure</span>
 							</button>
 						</Hint>
+					)}
+					{(busy || compacting) && (
+						<ProveAgentStatus
+							status="running"
+							label={compacting ? "Compacting" : evaluating ? "Evaluating" : "Thinking"}
+							startedAt={runStartedAt}
+						/>
 					)}
 					<TopBarRecordingSign />
 					{/* The extraction ring (owner-locked redesign, 2026-09-24): fills
@@ -2656,6 +2709,7 @@ export function Chat({
 			}}
 		/>
 		</ChatActionsContext.Provider>
+		</AssistantRuntimeProvider>
 	);
 }
 

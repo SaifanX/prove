@@ -85,13 +85,27 @@ import {
 	sanitizeMessageForDisplay,
 } from "../ai/providers";
 import {
+	ComposerPrimitive,
+	ThreadPrimitive,
+	useAui,
+	useAuiState,
+} from "@assistant-ui/react-native";
+import {
 	abortChatRun,
 	clearChatRunError,
+	dismissStoppedRun,
 	getChatRunState,
 	startChatRun,
 	subscribeChatRun,
 	type ChatRunState,
 } from "../ai/generationManager";
+import {
+	MobileAgentStatus,
+	MobileErrorState,
+	MobileStoppedRun,
+	MobileToolTimeline,
+} from "../components/AssistantElements";
+import { useProveMobileBridge } from "../runtime/useProveMobileRuntime";
 import {
 	matchMobileSlashCommands,
 	type MobileSlashCommand,
@@ -1117,15 +1131,25 @@ export function ChatScreen({
 	const { theme } = useTheme();
 	const dialog = useDialog();
 	const [chat, setChat] = useState<(SyncChat & { pinned?: boolean }) | null>(null);
-	const [input, setInput] = useState("");
+	const aui = useAui();
+	const input = useAuiState((s) => s.composer.text);
+	const setInput = useCallback(
+		(next: string | ((prev: string) => string)) => {
+			const cur = aui.composer.getState().text;
+			const resolved = typeof next === "function" ? next(cur) : next;
+			aui.composer.setText(resolved);
+		},
+		[aui],
+	);
+	const { publishThreadSnapshot, registerHandlers } = useProveMobileBridge();
 	const [runState, setRunState] = useState<ChatRunState>(() => getChatRunState(chatId ?? "__draft__"));
 	const sending = runState.sending;
 	const streamingText = runState.streamingText;
 	const streamingThinking = runState.streamingThinking;
 	const liveSteps = runState.liveSteps;
+	const stoppedRun = runState.stoppedRun ?? null;
 	const lastError = runState.lastError;
 	const lastToolNote = runState.lastToolNote;
-	const [showLiveThinking, setShowLiveThinking] = useState(true);
 	const [image, setImage] = useState<{ uri: string; base64: string; mime: string } | null>(null);
 	const [pdf, setPdf] = useState<{ name: string; base64: string } | null>(null);
 	const [isRecording, setIsRecording] = useState(false);
@@ -1275,15 +1299,18 @@ export function ChatScreen({
 	}, []);
 
 	const updateComposerInput = useCallback((next: string) => {
-		setInput(next);
-		if (!next) setDraftResumed(false);
+		aui.composer.setText(next);
+	}, [aui]);
+
+	useEffect(() => {
+		if (!input) setDraftResumed(false);
 		const key = draftKeyRef.current;
 		if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
 		draftTimerRef.current = setTimeout(() => {
 			draftTimerRef.current = null;
-			void setChatDraft(key, next);
+			void setChatDraft(key, input);
 		}, 300);
-	}, []);
+	}, [input]);
 
 	const handleScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
 		const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
@@ -1880,6 +1907,42 @@ export function ChatScreen({
 		() => (chat?.messages ?? []).reduce((sum, m) => sum + (m.text?.length ?? 0) + (m.thinking?.length ?? 0), 0),
 		[chat?.messages],
 	);
+	const latestHandlersRef = useRef({
+		sendTurn: null as unknown as (t: string) => Promise<void> | void,
+		handleStop: null as unknown as () => void,
+		handleRegenerate: null as unknown as () => void,
+	});
+	latestHandlersRef.current = {
+		sendTurn: (t: string) => {
+			if (draftTimerRef.current) {
+				clearTimeout(draftTimerRef.current);
+				draftTimerRef.current = null;
+			}
+			setDraftResumed(false);
+			void setChatDraft(draftKeyRef.current, "");
+			return sendTurn(t);
+		},
+		handleStop,
+		handleRegenerate,
+	};
+
+	useEffect(() => {
+		publishThreadSnapshot({
+			chatId: chatId ?? "__draft__",
+			messages: chat?.messages ?? [],
+			runState,
+		});
+	}, [chatId, chat?.messages, runState, publishThreadSnapshot]);
+
+	useEffect(() => {
+		registerHandlers({
+			onNewText: (text) => latestHandlersRef.current.sendTurn(text),
+			onCancel: () => latestHandlersRef.current.handleStop(),
+			onReloadLast: () => latestHandlersRef.current.handleRegenerate(),
+		});
+		return () => registerHandlers(null);
+	}, [registerHandlers]);
+
 	const activeThinking = providerCfg.agent?.strongThinking ?? "medium";
 	const thinkingShort = activeThinking.charAt(0).toUpperCase() + activeThinking.slice(1);
 
@@ -1889,6 +1952,7 @@ export function ChatScreen({
 			behavior={Platform.OS === "ios" ? "padding" : undefined}
 			keyboardVerticalOffset={Platform.OS === "ios" ? 44 : 0}
 		>
+		<ThreadPrimitive.Root style={styles.root}>
 			{/* Gemini-style clean top header: [=] [Model Thinking ⌄]   [New] [⋮] */}
 			<View style={[styles.chatHeader, { backgroundColor: theme.background }]}>
 				<Pressable onPress={onOpenDrawer} style={styles.hdrIcon} hitSlop={8} accessibilityLabel="Sessions">
@@ -2003,100 +2067,59 @@ export function ChatScreen({
 					ListFooterComponent={
 						sending ? (
 							<View style={styles.assistantBlock}>
-								{(liveSteps.length > 0 || streamingThinking) && (
-									<Pressable
-										onPress={() => {
-											haptic.select();
-											LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-											setShowLiveThinking((v) => !v);
-										}}
-										style={[styles.thinkingBox, { borderColor: theme.hairline, backgroundColor: theme.surface }]}
-									>
-										<View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-											<View style={{ flexDirection: "row", alignItems: "center", gap: 5, flex: 1 }}>
-												{showLiveThinking ? <ChevronDown color={theme.textMuted} size={13} /> : <ChevronRight color={theme.textMuted} size={13} />}
-												<Text style={{ fontSize: 11, fontWeight: "600", color: theme.accent }}>
-													{`Thinking & Steps (${liveSteps.length})`}
-												</Text>
-											</View>
-											<ActivityIndicator size="small" color={theme.accent} />
-										</View>
-										{showLiveThinking && (
-											<View style={{ marginTop: 8, gap: 5 }}>
-												{liveSteps.map((st, idx) => (
-													<View key={`${st.label}-${idx}`} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-														<View
-															style={{
-																width: 6,
-																height: 6,
-																borderRadius: 99,
-																backgroundColor: st.status === "active" ? theme.accent : theme.success,
-															}}
-														/>
-														<Text style={{ fontSize: 11, fontWeight: "600", color: theme.text }}>{st.label}</Text>
-														{st.detail ? (
-															<Text style={{ fontSize: 11, color: theme.textMuted, flex: 1 }} numberOfLines={1}>
-																· {st.detail}
-															</Text>
-														) : null}
-													</View>
-												))}
-												{streamingThinking ? (
-													<Text
-														selectable
-														style={{
-															fontSize: 12,
-															lineHeight: 17,
-															color: theme.textMuted,
-															fontStyle: "italic",
-															borderTopWidth: 1,
-															borderTopColor: theme.hairline,
-															paddingTop: 6,
-														}}
-													>
-														{streamingThinking}
-													</Text>
-												) : null}
-											</View>
-										)}
-									</Pressable>
-								)}
+								<View style={{ marginBottom: 8, alignSelf: "flex-start" }}>
+									<MobileAgentStatus
+										status="running"
+										label={liveSteps.find((s) => s.status === "active")?.label || "Thinking"}
+										startedAt={runState.startedAt}
+									/>
+								</View>
+								<MobileToolTimeline
+									steps={liveSteps}
+									thinking={streamingThinking}
+									isStreaming
+									startedAt={runState.startedAt}
+								/>
 								{streamingText ? (
 									<MarkdownText content={streamingText} />
 								) : !streamingThinking ? (
 									<Text style={{ color: theme.textMuted, fontSize: 13, fontStyle: "italic" }}>Thinking…</Text>
 								) : null}
 							</View>
-						) : lastError ? (
-							<View style={[styles.errorCard, { backgroundColor: theme.surface, borderColor: theme.error }]}>
-								<Text style={{ color: theme.error, fontSize: 12, lineHeight: 17 }}>{lastError.message}</Text>
-								<View style={{ flexDirection: "row", gap: 8, marginTop: 8 }}>
-									<Pressable
-										onPress={() => {
-											if (!chat || !lastError) return;
-											const { retryText, thinking, confidence, replaceAssistantId } = lastError;
-											clearChatRunError(chat.id);
-											void sendTurn(retryText, thinking, confidence, {
-												persistUserMessage: false,
-												replaceAssistantId,
-											});
-										}}
-										style={[styles.errorBtn, { backgroundColor: theme.primaryBg }]}
-									>
-										<RotateCcw color={theme.primaryFg} size={12} />
-										<Text style={{ color: theme.primaryFg, fontSize: 12, fontWeight: "600" }}>Retry</Text>
-									</Pressable>
-									{onOpenSettings && (
-										<Pressable
-											onPress={onOpenSettings}
-											style={[styles.errorBtn, { borderWidth: 1, borderColor: theme.border, backgroundColor: theme.background }]}
-										>
-											<Settings2 color={theme.text} size={12} />
-											<Text style={{ color: theme.text, fontSize: 12, fontWeight: "600" }}>Fix Model / Key</Text>
-										</Pressable>
-									)}
-								</View>
+						) : stoppedRun ? (
+							<View style={styles.assistantBlock}>
+								<MobileToolTimeline steps={stoppedRun.steps} thinking={stoppedRun.partialThinking} />
+								{stoppedRun.partialText.trim() ? <MarkdownText content={stoppedRun.partialText} /> : null}
+								<MobileStoppedRun
+									hasPartialText={Boolean(stoppedRun.partialText.trim())}
+									onContinue={() => {
+										if (!chat || !stoppedRun) return;
+										const { retryText, thinking, confidence, replaceAssistantId } = stoppedRun;
+										dismissStoppedRun(chat.id);
+										void sendTurn(retryText, thinking, confidence, {
+											persistUserMessage: false,
+											replaceAssistantId,
+										});
+									}}
+									onDiscard={() => {
+										if (chat) dismissStoppedRun(chat.id);
+									}}
+								/>
 							</View>
+						) : lastError ? (
+							<MobileErrorState
+								message={lastError.message}
+								onRetry={() => {
+									if (!chat || !lastError) return;
+									const { retryText, thinking, confidence, replaceAssistantId } = lastError;
+									clearChatRunError(chat.id);
+									void sendTurn(retryText, thinking, confidence, {
+										persistUserMessage: false,
+										replaceAssistantId,
+									});
+								}}
+								onOpenSettings={() => onOpenSettings?.()}
+							/>
 						) : undefined
 					}
 					ListEmptyComponent={
@@ -2176,7 +2199,8 @@ export function ChatScreen({
 					</ScrollView>
 				)
 			) : (
-				/* Gemini-style clean pill composer */
+				/* Assistant-UI backed Gemini-style clean pill composer */
+				<ComposerPrimitive.Root>
 				<View style={styles.composerOuter}>
 					{(() => {
 						const slashMatches = matchMobileSlashCommands(input);
@@ -2310,12 +2334,11 @@ export function ChatScreen({
 						<Pressable onPress={openAttachMenu} style={styles.pillPlusBtn} hitSlop={8} accessibilityLabel="Attach">
 							<Plus color={theme.textMuted} size={22} />
 						</Pressable>
-						<TextInput
-							value={input}
-							onChangeText={updateComposerInput}
+						<ComposerPrimitive.Input
 							placeholder={isRecording ? "Listening… tap mic to stop" : transcribing ? "Transcribing…" : pdf ? "Ask about this PDF…" : image ? "Ask about this photo…" : "Ask Prove…"}
 							placeholderTextColor={isRecording ? theme.error : theme.textMuted}
 							multiline
+							submitMode="none"
 							style={[styles.pillInput, { color: theme.text }]}
 						/>
 						<Pressable
@@ -2331,34 +2354,37 @@ export function ChatScreen({
 							)}
 						</Pressable>
 						{sending ? (
-							<Pressable onPress={handleStop} style={[styles.pillSendBtn, { backgroundColor: theme.error }]}>
+							<ComposerPrimitive.Cancel style={[styles.pillSendBtn, { backgroundColor: theme.error }]}>
 								<Square color="#ffffff" size={12} fill="#ffffff" />
-							</Pressable>
+							</ComposerPrimitive.Cancel>
+						) : input.trim().length > 0 ? (
+							<ComposerPrimitive.Send style={[styles.pillSendBtn, { backgroundColor: theme.primaryBg }]}>
+								<ArrowUp color={theme.primaryFg} size={18} />
+							</ComposerPrimitive.Send>
 						) : (
 							<Pressable
 								onPress={() => {
-									const text = input.trim();
-									if (!text && !image && !pdf) return;
+									if (!image && !pdf) return;
 									if (draftTimerRef.current) {
 										clearTimeout(draftTimerRef.current);
 										draftTimerRef.current = null;
 									}
-									setInput("");
 									setDraftResumed(false);
 									void setChatDraft(draftKeyRef.current, "");
-									void sendTurn(text);
+									void sendTurn("");
 								}}
-								disabled={!input.trim() && !image && !pdf}
+								disabled={!image && !pdf}
 								style={[
 									styles.pillSendBtn,
-									{ backgroundColor: input.trim() || image || pdf ? theme.primaryBg : theme.surfaceAlt },
+									{ backgroundColor: image || pdf ? theme.primaryBg : theme.surfaceAlt },
 								]}
 							>
-								<ArrowUp color={input.trim() || image || pdf ? theme.primaryFg : theme.textMuted} size={18} />
+								<ArrowUp color={image || pdf ? theme.primaryFg : theme.textMuted} size={18} />
 							</Pressable>
 						)}
 					</View>
 				</View>
+				</ComposerPrimitive.Root>
 			)}
 
 			<ChatModelDrawer
@@ -2469,6 +2495,7 @@ export function ChatScreen({
 					});
 				}}
 			/>
+		</ThreadPrimitive.Root>
 		</KeyboardAvoidingView>
 	);
 }

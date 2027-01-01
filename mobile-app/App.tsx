@@ -22,6 +22,8 @@ if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental
 	UIManager.setLayoutAnimationEnabledExperimental(true);
 }
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { AssistantRuntimeProvider } from "@assistant-ui/react-native";
+import { useProveMobileRuntime, ProveMobileBridgeProvider } from "./src/runtime/useProveMobileRuntime";
 import { StatusBar } from "expo-status-bar";
 import {
 	BarChart3,
@@ -716,6 +718,31 @@ function MobileAppShell() {
 
 	const showBottomTabs = route !== "chat" && route !== "settings" && route !== "remote";
 
+	const { runtime, bridgeValue } = useProveMobileRuntime({
+		chats,
+		activeChatId,
+		onSwitchToThread: (id) => {
+			setActiveChatId(id);
+			setRoute("chat");
+			closeDrawer();
+		},
+		onSwitchToNewThread: () => {
+			void openNewSession("teach");
+		},
+		onRenameThread: async (id, nextTitle) => {
+			await renameChat(id, nextTitle);
+			await refreshAll();
+		},
+		onDeleteThread: async (id) => {
+			await deleteChat(id);
+			if (activeChatId === id) {
+				setActiveChatId(null);
+				setRoute("learn");
+			}
+			await refreshAll();
+		},
+	});
+
 	if (!authReady) {
 		return (
 			<SafeAreaView style={[styles.root, { backgroundColor: theme.background, alignItems: "center", justifyContent: "center" }]} edges={["top", "bottom"]}>
@@ -781,6 +808,8 @@ function MobileAppShell() {
 	}
 
 	return (
+		<AssistantRuntimeProvider runtime={runtime}>
+		<ProveMobileBridgeProvider value={bridgeValue}>
 		<SafeAreaView style={[styles.root, { backgroundColor: theme.background }]} edges={["top", "bottom"]} {...edgePan.panHandlers}>
 			<StatusBar style={theme.mode === "dark" ? "light" : "dark"} />
 
@@ -1153,6 +1182,8 @@ function MobileAppShell() {
 				}}
 			/>
 		</SafeAreaView>
+		</ProveMobileBridgeProvider>
+		</AssistantRuntimeProvider>
 	);
 }
 
