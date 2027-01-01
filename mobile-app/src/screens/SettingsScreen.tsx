@@ -58,6 +58,11 @@ import {
 } from "../lib/convex-auth";
 import { listProviderModels, testProviderConnection } from "../ai/providers";
 import { useKeyboardHeight } from "../lib/useKeyboardHeight";
+import {
+	getFocusPermissionStatus,
+	openShieldPermission,
+} from "../native/focusShield";
+import type { FocusPermissionStatus } from "../types";
 import { BUILTIN_THEMES, useTheme } from "../theme/themes";
 import { useDialog } from "../components/DialogProvider";
 import type { AgentConfig, DesktopSyncConfig, ProviderConfig, ProviderId, ThinkingLevel, TutorStyle } from "../types";
@@ -145,6 +150,7 @@ export function SettingsScreen({
 		camera: "unknown",
 		media: "unknown",
 	});
+	const [shieldPerms, setShieldPerms] = useState<FocusPermissionStatus>(() => getFocusPermissionStatus());
 
 	const isDirty = savedSnapshot !== null && JSON.stringify(cfg) !== savedSnapshot;
 
@@ -157,6 +163,7 @@ export function SettingsScreen({
 			]);
 			setPerms({ notif: n.status, camera: c.status, media: m.status });
 		} catch { /* ignore */ }
+		setShieldPerms(getFocusPermissionStatus());
 	};
 
 	useEffect(() => {
@@ -1510,6 +1517,61 @@ export function SettingsScreen({
 									style={[styles.presetChip, { borderColor: theme.border, backgroundColor: theme.background, paddingHorizontal: 12, paddingVertical: 6 }]}
 								>
 									<Text style={{ color: theme.text, fontSize: 12, fontWeight: "600" }}>Test</Text>
+								</Pressable>
+							</View>
+						))}
+					</View>
+
+					<View style={[styles.group, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+						<View style={styles.rowBetween}>
+							<Text style={[styles.groupLabel, { color: theme.textMuted }]}>FOCUS BLOCKER PERMISSIONS</Text>
+							<Pressable onPress={() => void refreshPerms()} hitSlop={8}>
+								<Text style={{ color: theme.text, fontSize: 11, fontWeight: "600" }}>Refresh</Text>
+							</Pressable>
+						</View>
+						<Text style={[styles.hint, { color: theme.textMuted }]}>
+							{shieldPerms.nativeAvailable
+								? "Grant these Android permissions so Focus Shield can block distracting apps and overlay during study sessions."
+								: "Focus Shield native blocker requires the Prove Android APK (not Expo Go)."}
+						</Text>
+						{([
+							{ key: "accessibility" as const, label: "Accessibility Service", desc: "Detects distracting apps & Shorts/Reels", granted: shieldPerms.accessibility },
+							{ key: "overlay" as const, label: "Draw Over Apps", desc: "Shows instant 0ms focus lock overlay", granted: shieldPerms.overlay },
+							{ key: "usageStats" as const, label: "Usage Access", desc: "Tracks daily app usage during study", granted: shieldPerms.usageStats },
+							{ key: "battery" as const, label: "Unrestricted Battery", desc: "Keeps blocker active in background", granted: shieldPerms.batteryUnrestricted },
+						]).map((item, idx, arr) => (
+							<View
+								key={item.key}
+								style={[
+									styles.iosRow,
+									{ paddingHorizontal: 0 },
+									idx < arr.length - 1 && { borderBottomWidth: 1, borderBottomColor: theme.hairline },
+								]}
+							>
+								<View style={{ flex: 1 }}>
+									<Text style={[styles.menuLabel, { color: theme.text }]}>{item.label}</Text>
+									<Text style={{ fontSize: 11, color: item.granted ? theme.success : theme.textMuted }}>
+										{item.granted ? "Enabled" : item.desc}
+									</Text>
+								</View>
+								<Pressable
+									onPress={() => {
+										haptic.tap();
+										openShieldPermission(item.key);
+									}}
+									style={[
+										styles.presetChip,
+										{
+											borderColor: item.granted ? theme.success : theme.border,
+											backgroundColor: theme.background,
+											paddingHorizontal: 12,
+											paddingVertical: 6,
+										},
+									]}
+								>
+									<Text style={{ color: item.granted ? theme.success : theme.text, fontSize: 12, fontWeight: "600" }}>
+										{item.granted ? "OK" : "Enable"}
+									</Text>
 								</Pressable>
 							</View>
 						))}

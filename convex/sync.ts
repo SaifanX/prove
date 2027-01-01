@@ -293,7 +293,7 @@ export const pushBundle = mutation({
 			const seen = await ctx.db
 				.query("syncOps")
 				.withIndex("by_user_opId", (q) => q.eq("userId", userId).eq("opId", opId))
-				.unique();
+				.first();
 			if (!seen) {
 				await ctx.db.insert("syncOps", { userId, opId, processedAt: nowIso });
 			}
@@ -307,14 +307,14 @@ export const pushBundle = mutation({
 			const row = await ctx.db
 				.query("chats")
 				.withIndex("by_user_chatId", (q) => q.eq("userId", userId).eq("chatId", id))
-				.unique();
+				.first();
 			if (row) await ctx.db.patch(row._id, { deleted: true });
 		}
 		for (const id of delNodes) {
 			const row = await ctx.db
 				.query("graphNodes")
 				.withIndex("by_user_nodeId", (q) => q.eq("userId", userId).eq("nodeId", id))
-				.unique();
+				.first();
 			if (row) await ctx.db.patch(row._id, { deleted: true, updatedAt: nowIso });
 		}
 
@@ -324,7 +324,7 @@ export const pushBundle = mutation({
 			const existing = await ctx.db
 				.query("chats")
 				.withIndex("by_user_chatId", (q) => q.eq("userId", userId).eq("chatId", chat.id))
-				.unique();
+				.first();
 			if (!existing) {
 				await ctx.db.insert("chats", {
 					userId,
@@ -348,7 +348,7 @@ export const pushBundle = mutation({
 				const found = await ctx.db
 					.query("messages")
 					.withIndex("by_user_messageId", (q) => q.eq("userId", userId).eq("messageId", msg.id))
-					.unique();
+					.first();
 				if (!found) {
 					await ctx.db.insert("messages", {
 						userId,
@@ -406,7 +406,7 @@ export const pushBundle = mutation({
 			const existing = await ctx.db
 				.query("graphNodes")
 				.withIndex("by_user_nodeId", (q) => q.eq("userId", userId).eq("nodeId", node.id))
-				.unique();
+				.first();
 			const incomingTs = Date.parse(node.updatedAt ?? node.createdAt) || 0;
 			if (!existing) {
 				await ctx.db.insert("graphNodes", {
@@ -444,7 +444,7 @@ export const pushBundle = mutation({
 			const existing = await ctx.db
 				.query("graphChains")
 				.withIndex("by_user_chainId", (q) => q.eq("userId", userId).eq("chainId", ch.id))
-				.unique();
+				.first();
 			if (!existing) {
 				await ctx.db.insert("graphChains", {
 					userId,
@@ -462,7 +462,7 @@ export const pushBundle = mutation({
 			const existing = await ctx.db
 				.query("flashcards")
 				.withIndex("by_user_cardId", (q) => q.eq("userId", userId).eq("cardId", card.id))
-				.unique();
+				.first();
 			if (!existing) {
 				await ctx.db.insert("flashcards", {
 					userId,
@@ -502,7 +502,7 @@ export const pushBundle = mutation({
 			const existingEv = await ctx.db
 				.query("studyEvents")
 				.withIndex("by_user_eventId", (q) => q.eq("userId", userId).eq("eventId", ev.id))
-				.unique();
+				.first();
 			if (!existingEv) {
 				await ctx.db.insert("studyEvents", {
 					userId,
@@ -543,7 +543,7 @@ export const pushBundle = mutation({
 			const row = await ctx.db
 				.query("topics")
 				.withIndex("by_user_topicId", (q) => q.eq("userId", userId).eq("topicId", tid))
-				.unique();
+				.first();
 			if (row) await ctx.db.patch(row._id, { deleted: true, updatedAt: nowIso });
 		}
 		for (const topic of args.topics ?? []) {
@@ -551,7 +551,7 @@ export const pushBundle = mutation({
 			const existing = await ctx.db
 				.query("topics")
 				.withIndex("by_user_topicId", (q) => q.eq("userId", userId).eq("topicId", topic.id))
-				.unique();
+				.first();
 			if (!existing) {
 				await ctx.db.insert("topics", {
 					userId,
@@ -585,7 +585,7 @@ export const pushBundle = mutation({
 			const row = await ctx.db
 				.query("notes")
 				.withIndex("by_user_noteId", (q) => q.eq("userId", userId).eq("noteId", nid))
-				.unique();
+				.first();
 			if (row) await ctx.db.patch(row._id, { deleted: true, updatedAt: nowIso });
 		}
 		for (const note of args.notes ?? []) {
@@ -593,7 +593,7 @@ export const pushBundle = mutation({
 			const existing = await ctx.db
 				.query("notes")
 				.withIndex("by_user_noteId", (q) => q.eq("userId", userId).eq("noteId", note.id))
-				.unique();
+				.first();
 			if (!existing) {
 				await ctx.db.insert("notes", {
 					userId,
@@ -776,7 +776,7 @@ export const seedUserChat = internalMutation({
 		const existing = await ctx.db
 			.query("chats")
 			.withIndex("by_user_chatId", (q) => q.eq("userId", args.userId).eq("chatId", args.chat.id))
-			.unique();
+			.first();
 		if (!existing) {
 			await ctx.db.insert("chats", {
 				userId: args.userId,

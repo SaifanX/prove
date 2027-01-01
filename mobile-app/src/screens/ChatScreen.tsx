@@ -61,6 +61,7 @@ import {
 	Wrench,
 	X,
 } from "lucide-react-native";
+import { useKeyboardHeight } from "../lib/useKeyboardHeight";
 import {
 	createChat,
 	deleteChat,
@@ -1171,6 +1172,7 @@ export function ChatScreen({
 }) {
 	const { theme } = useTheme();
 	const dialog = useDialog();
+	const keyboardHeight = useKeyboardHeight();
 	const [chat, setChat] = useState<(SyncChat & { pinned?: boolean }) | null>(null);
 	const aui = useAui();
 	const input = useAuiState((s) => s.composer.text);
@@ -2049,7 +2051,13 @@ export function ChatScreen({
 
 	return (
 		<KeyboardAvoidingView
-			style={[styles.root, { backgroundColor: theme.background }]}
+			style={[
+				styles.root,
+				{
+					backgroundColor: theme.background,
+					paddingBottom: Platform.OS === "android" ? keyboardHeight : 0,
+				},
+			]}
 			behavior={Platform.OS === "ios" ? "padding" : undefined}
 			keyboardVerticalOffset={Platform.OS === "ios" ? 44 : 0}
 		>
