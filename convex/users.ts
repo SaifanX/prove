@@ -22,6 +22,8 @@ export const getViewer = query({
 	handler: async (ctx) => {
 		const userId = await getAuthUserId(ctx);
 		if (!userId) return null;
+		const userDoc = await ctx.db.get(userId);
+		if (!userDoc) return null;
 		const [username, chats, nodes, flashcards] = await Promise.all([
 			ctx.runQuery(components.authUsername.public.getUsername, { userId }),
 			ctx.db.query("chats").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),

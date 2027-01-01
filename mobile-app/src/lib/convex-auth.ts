@@ -262,6 +262,16 @@ export async function convexSignUp(
 			};
 		}
 		const session = makeSession(result.tokens, cleanUser);
+		// Reject sign-in if the user's account document was deleted (prevents ghost re-entry).
+		const viewer = await callConvex<{ username: string } | null>("query", "users:getViewer", {}, session.accessToken).catch(() => null);
+		if (!viewer) {
+			await callConvex("mutation", "auth:signOut", { refreshToken: session.refreshToken }).catch(() => {});
+			await clearConvexSession();
+			return {
+				ok: false,
+				error: "This account was deleted. Please create a new account.",
+			};
+		}
 		await saveConvexSession(session);
 		await setOfflineGuest(false);
 		await syncCloudProviderConfig({ accessToken: session.accessToken }).catch(() => {});
@@ -294,6 +304,16 @@ export async function convexSignIn(
 			};
 		}
 		const session = makeSession(result.tokens, cleanUser);
+		// Reject sign-in if the user's account document was deleted (prevents ghost re-entry).
+		const viewer = await callConvex<{ username: string } | null>("query", "users:getViewer", {}, session.accessToken).catch(() => null);
+		if (!viewer) {
+			await callConvex("mutation", "auth:signOut", { refreshToken: session.refreshToken }).catch(() => {});
+			await clearConvexSession();
+			return {
+				ok: false,
+				error: "This account was deleted. Please create a new account.",
+			};
+		}
 		await saveConvexSession(session);
 		await setOfflineGuest(false);
 		await syncCloudProviderConfig({ accessToken: session.accessToken }).catch(() => {});
