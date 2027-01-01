@@ -131,13 +131,15 @@ function MobileAppShell() {
 		PanResponder.create({
 			onMoveShouldSetPanResponderCapture: (evt, g) => {
 				const r = swipeRouteRef.current;
-				// Yield horizontal swipes inside LearnScreen's PagerView (`learnHub`) & GraphScreen (`graph`)
+				if (drawerOpenRef.current) return false;
+				// Yield to Teach/Practice/Explore PagerView (`learnHub`) & Graph (`graph`)
 				const isPrimary = r === "learn" || r === "cards";
-				if (!isPrimary || drawerOpenRef.current) return false;
-				// Yield left-edge swipe right to edgePan for smooth 1:1 drawer pull
-				if (evt.nativeEvent.pageX < 36 && g.dx > 0) return false;
-				return Math.abs(g.dx) > 20 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5;
+				if (!isPrimary) return false;
+				// On Home (`learn`) or near the left side, right-swipe belongs to edgePan (opens drawer)
+				if ((r === "learn" || evt.nativeEvent.pageX < 72) && g.dx > 0) return false;
+				return Math.abs(g.dx) > 18 && Math.abs(g.dx) > Math.abs(g.dy) * 1.35;
 			},
+			onPanResponderTerminationRequest: () => false,
 			onPanResponderMove: (_, g) => {
 				const r = swipeRouteRef.current;
 				if (r !== "learn" && r !== "cards") return;
@@ -663,11 +665,19 @@ function MobileAppShell() {
 
 	const edgePan = useRef(
 		PanResponder.create({
-			onMoveShouldSetPanResponderCapture: (evt, g) =>
-				!drawerOpenRef.current &&
-				evt.nativeEvent.pageX < 36 &&
-				g.dx > 12 &&
-				Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
+			onMoveShouldSetPanResponderCapture: (evt, g) => {
+				if (drawerOpenRef.current) return false;
+				const r = routeRef.current;
+				if (r === "learnHub") return false; // let PagerView swipe between Teach/Practice/Explore
+				const fromLeftEdge = evt.nativeEvent.pageX < 72;
+				const onHomeRightSwipe = r === "learn" && g.dx > 14;
+				return (
+					(fromLeftEdge || onHomeRightSwipe) &&
+					g.dx > 10 &&
+					Math.abs(g.dx) > Math.abs(g.dy) * 1.15
+				);
+			},
+			onPanResponderTerminationRequest: () => false,
 			onPanResponderGrant: () => {
 				if (routeRef.current !== "settings") {
 					setDrawerOpen(true);
@@ -687,8 +697,16 @@ function MobileAppShell() {
 					}
 					return;
 				}
-				if (g.dx > 75 || g.vx > 0.45) {
+				if (g.dx > 65 || g.vx > 0.38) {
 					haptic.tap();
+					openDrawerRef.current();
+				} else {
+					closeDrawerRef.current();
+				}
+			},
+			onPanResponderTerminate: (_, g) => {
+				if (routeRef.current === "settings") return;
+				if (g.dx > 65 || g.vx > 0.38) {
 					openDrawerRef.current();
 				} else {
 					closeDrawerRef.current();
@@ -699,15 +717,23 @@ function MobileAppShell() {
 
 	const drawerClosePan = useRef(
 		PanResponder.create({
-			onMoveShouldSetPanResponder: (_, g) =>
-				drawerOpenRef.current && g.dx < -12 && Math.abs(g.dy) < 40,
+			onMoveShouldSetPanResponderCapture: (_, g) =>
+				drawerOpenRef.current && g.dx < -10 && Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
+			onPanResponderTerminationRequest: () => false,
 			onPanResponderMove: (_, g) => {
 				const x = Math.min(0, Math.max(-DRAWER_WIDTH, g.dx));
 				drawerX.setValue(x);
 			},
 			onPanResponderRelease: (_, g) => {
-				if (g.dx < -65 || g.vx < -0.45) {
+				if (g.dx < -55 || g.vx < -0.35) {
 					haptic.tap();
+					closeDrawerRef.current();
+				} else {
+					openDrawerRef.current();
+				}
+			},
+			onPanResponderTerminate: (_, g) => {
+				if (g.dx < -55 || g.vx < -0.35) {
 					closeDrawerRef.current();
 				} else {
 					openDrawerRef.current();
@@ -924,7 +950,15 @@ function MobileAppShell() {
 					</View>
 				)}
 				{mountedTabs.learnHub && (
-					<View style={[styles.tabLayer, route === "learnHub" ? styles.tabVisible : styles.tabHidden]}>
+					<View
+						pointerEvents={route === "learnHub" ? "auto" : "none"}
+						style={[
+							styles.tabLayer,
+							route === "learnHub"
+								? styles.tabVisible
+								: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, opacity: 0, zIndex: -1 },
+						]}
+					>
 						<LearnScreen
 							chats={chats}
 							topics={topics}

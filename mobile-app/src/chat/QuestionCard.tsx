@@ -63,7 +63,9 @@ function ConfidenceSlider({
 	const panResponder = useRef(
 		PanResponder.create({
 			onStartShouldSetPanResponder: () => !disabledRef.current,
+			onStartShouldSetPanResponderCapture: () => !disabledRef.current,
 			onMoveShouldSetPanResponder: () => !disabledRef.current,
+			onMoveShouldSetPanResponderCapture: () => !disabledRef.current,
 			onPanResponderTerminationRequest: () => false,
 			onPanResponderGrant: (evt) => {
 				const px = evt.nativeEvent.pageX;
@@ -686,7 +688,7 @@ const styles = StyleSheet.create({
 	confReadoutRow: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 4 },
 	confLabel: { fontSize: 10, fontWeight: "600", letterSpacing: 1.0 },
 	confValue: { fontSize: 12, fontWeight: "700", minWidth: 34, textAlign: "right" },
-	sliderTouchArea: { height: 28, justifyContent: "center", position: "relative" },
+	sliderTouchArea: { height: 40, justifyContent: "center", position: "relative" },
 	sliderTrack: { height: 6, borderRadius: 99, borderWidth: 1, overflow: "hidden", position: "relative" },
 	sliderFill: { position: "absolute", left: 0, top: 0, bottom: 0, borderRadius: 99 },
 	sliderTick: { position: "absolute", top: 0, bottom: 0, width: 1.5 },

@@ -39,12 +39,14 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 	const pinchStart = useRef<{ dist: number; zoom: number } | null>(null);
 	const pinchRafRef = useRef<number | null>(null);
 
-	// Created ONCE — 1-finger pan drives Animated.View natively with zero JS SVG re-renders until release!
+	// Created ONCE — capture phase ensures pinch & drag work even inside ScrollView or over SVG nodes!
 	const panResponder = useRef(
 		PanResponder.create({
 			onStartShouldSetPanResponder: () => false,
-			onMoveShouldSetPanResponder: (evt, g) =>
-				evt.nativeEvent.touches.length >= 2 || Math.abs(g.dx) > 5 || Math.abs(g.dy) > 5,
+			onStartShouldSetPanResponderCapture: (evt) => evt.nativeEvent.touches.length >= 2,
+			onMoveShouldSetPanResponderCapture: (evt, g) =>
+				evt.nativeEvent.touches.length >= 2 || Math.abs(g.dx) > 6 || Math.abs(g.dy) > 6,
+			onPanResponderTerminationRequest: () => false,
 			onPanResponderGrant: (evt) => {
 				panStart.current = { x: viewRef.current.x, y: viewRef.current.y };
 				panDelta.setValue({ x: 0, y: 0 });
@@ -184,6 +186,7 @@ export const InteractiveGraph = React.memo(function InteractiveGraph({
 
 	return (
 		<View
+			collapsable={false}
 			style={[styles.wrap, height === "100%" ? { flex: 1 } : { height }]}
 			accessible={false}
 			accessibilityLabel={`Knowledge graph with ${nodes.length} concepts and ${chains.length} connections`}
