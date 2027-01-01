@@ -1023,3 +1023,158 @@ export async function testProviderConnection(config: ProviderConfig): Promise<Pr
 		};
 	}
 }
+
+const TITLE_FILLER_RE =
+	/^(?:hey|hi|hello|please|can you please|can you|could you please|could you|would you|help me(?: with)?|teach me(?: about)?|explain(?: to me)?|practice(?: on| with)?|quiz me(?: on)?|i want to learn(?: about)?|what is|what are|how does|how do|why does|why do|let'?s learn(?: about)?)\b[\s:,-]*/i;
+
+/**
+ * Pure local fallback title builder: turns a raw first prompt into a concise
+ * 2-5 word Title Case heading (never raw truncated prose).
+ */
+export function deriveFallbackChatTitle(rawPrompt: string): string {
+	let cleaned = (rawPrompt || "")
+		.replace(/\[Explore mode\]/gi, " ")
+		.replace(/\[Topic:\s*([^\]]+)\]/gi, "$1 ")
+		.replace(/^\/[a-z]+\b\s*/i, "")
+		.replace(/[`*_#<>[\]]+/g, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+
+	for (let i = 0; i < 2; i++) {
+		const stripped = cleaned.replace(TITLE_FILLER_RE, "").trim();
+		if (stripped && stripped.length >= 3) cleaned = stripped;
+		else break;
+	}
+
+	cleaned = cleaned.replace(/^[.,:;?!\s-]+|[.,:;?!\s-]+$/g, "").trim();
+	if (!cleaned) return "New Lesson";
+
+	const words = cleaned.split(/\s+/).filter(Boolean).slice(0, 6);
+	let title = words
+		.map((w, idx) => {
+			const lower = w.toLowerCase();
+			if (idx > 0 && /^(a|an|and|as|at|by|for|in|of|on|or|the|to|vs|with)$/.test(lower)) {
+				return lower;
+			}
+			return w.length <= 4 && w === w.toUpperCase() && /[A-Z]/.test(w)
+				? w
+				: w.charAt(0).toUpperCase() + w.slice(1);
+		})
+		.join(" ");
+
+	if (title.length > 44) {
+		title = title.slice(0, 44).replace(/\s+\S*$/, "").trim() || title.slice(0, 44);
+	}
+	return title || "New Lesson";
+}
+
+function sanitizeGeneratedTitle(raw: string, fallback: string): string {
+	const line = (raw || "")
+		.split(/\r?\n/)
+		.map((s) => s.trim())
+		.find(Boolean) ?? "";
+	const cleaned = line
+		.replace(/^["'`*#-]+|["'`*#.!?:-]+$/g, "")
+		.replace(/^title\s*:\s*/i, "")
+		.replace(/\s+/g, " ")
+		.trim();
+	if (cleaned.length < 2 || cleaned.length > 52) return fallback;
+	return cleaned.length > 44 ? cleaned.slice(0, 44).trim() : cleaned;
+}
+
+/**
+ * Generates a concise 2-5 word session title via the user's configured cheap/active model,
+ * falling back cleanly to `deriveFallbackChatTitle` when offline or unconfigured.
+ */
+export async function generateChatTitle(config: ProviderConfig, promptText: string): Promise<string> {
+	const fallback = deriveFallbackChatTitle(promptText);
+	const trimmed = promptText.trim();
+	if (!trimmed) return fallback;
+
+	const sys =
+		"Generate a concise 2 to 5 word title summarizing this study topic. Output ONLY the plain title with no quotes, markdown, or trailing punctuation.";
+	const userPrompt = `Prompt: ${trimmed.slice(0, 320)}`;
+	const cheapOrActive = config.agent?.cheapModel?.trim() || getActiveModelLabel(config);
+
+	const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+	const timer = controller ? setTimeout(() => controller.abort(), 7000) : null;
+	try {
+		if (config.activeProvider === "gemini") {
+			const key = config.geminiKey.trim();
+			if (!key) return fallback;
+			const model = cheapOrActive || "gemini-2.5-flash";
+			const res = await fetch(
+				`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
+				{
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					signal: controller?.signal,
+					body: JSON.stringify({
+						system_instruction: { parts: [{ text: sys }] },
+						contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+						generationConfig: { maxOutputTokens: 28, temperature: 0.3 },
+					}),
+				},
+			);
+			if (!res.ok) return fallback;
+			const json = (await res.json()) as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
+			const raw = json.candidates?.[0]?.content?.parts?.find((p) => !p.thought && p.text)?.text ?? "";
+			return sanitizeGeneratedTitle(raw, fallback);
+		}
+
+		if (config.activeProvider === "anthropic") {
+			const key = config.anthropicKey.trim();
+			if (!key) return fallback;
+			const model = cheapOrActive || "claude-sonnet-4-20250514";
+			const res = await fetch("https://api.anthropic.com/v1/messages", {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					"x-api-key": key,
+					"anthropic-version": "2023-06-01",
+				},
+				signal: controller?.signal,
+				body: JSON.stringify({
+					model,
+					max_tokens: 28,
+					system: sys,
+					messages: [{ role: "user", content: userPrompt }],
+				}),
+			});
+			if (!res.ok) return fallback;
+			const json = (await res.json()) as { content?: { type?: string; text?: string }[] };
+			const raw = json.content?.find((b) => b.type === "text")?.text ?? "";
+			return sanitizeGeneratedTitle(raw, fallback);
+		}
+
+		const isCustom = config.activeProvider === "custom";
+		const apiKey = (isCustom ? config.customKey : config.openaiKey).trim();
+		const baseUrl = isCustom ? normalizeCustomBaseUrl(config.customBaseUrl) : "https://api.openai.com/v1";
+		if (!baseUrl || (!isCustom && !apiKey)) return fallback;
+		const headers: Record<string, string> = { "Content-Type": "application/json" };
+		if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+		const res = await fetch(`${baseUrl}/chat/completions`, {
+			method: "POST",
+			headers,
+			signal: controller?.signal,
+			body: JSON.stringify({
+				model: cheapOrActive || "gpt-4o-mini",
+				max_tokens: 28,
+				temperature: 0.3,
+				stream: false,
+				messages: [
+					{ role: "system", content: sys },
+					{ role: "user", content: userPrompt },
+				],
+			}),
+		});
+		if (!res.ok) return fallback;
+		const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+		const raw = json.choices?.[0]?.message?.content ?? "";
+		return sanitizeGeneratedTitle(raw, fallback);
+	} catch {
+		return fallback;
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}

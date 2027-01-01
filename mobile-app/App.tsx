@@ -55,7 +55,8 @@ import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { AuthScreen } from "./src/screens/AuthScreen";
 import { RemoteDesktopScreen } from "./src/screens/RemoteDesktopScreen";
 import { RemotePairModal } from "./src/components/RemotePairModal";
-import { DEFAULT_SYNC_CONFIG, loadSyncConfig } from "./src/lib/secure-config";
+import { DEFAULT_SYNC_CONFIG, loadProviderConfig, loadSyncConfig } from "./src/lib/secure-config";
+import { deriveFallbackChatTitle, generateChatTitle } from "./src/ai/providers";
 import { pingRemoteDesktop } from "./src/lib/sync";
 import {
 	convexSignOut,
@@ -548,7 +549,8 @@ function MobileAppShell() {
 			pushRoute("chat");
 			return;
 		}
-		const created = await createChat(clean.slice(0, 42), kind);
+		const fallbackTitle = deriveFallbackChatTitle(clean);
+		const created = await createChat(fallbackTitle, kind);
 		if (homePromptTimerRef.current) {
 			clearTimeout(homePromptTimerRef.current);
 			homePromptTimerRef.current = null;
@@ -557,6 +559,17 @@ function MobileAppShell() {
 		void setChatDraft("__home__", "");
 		setActiveChatId(created.id);
 		pushRoute("chat");
+		void loadProviderConfig()
+			.then((cfg) => generateChatTitle(cfg, clean))
+			.then(async (aiTitle) => {
+				if (!aiTitle || aiTitle === fallbackTitle) return;
+				const latest = (await listChats()).find((c) => c.id === created.id);
+				if (latest && latest.title === fallbackTitle) {
+					await renameChat(created.id, aiTitle);
+					void refreshArea("chats");
+				}
+			})
+			.catch(() => {});
 		// Start AI turn immediately at app level (saves 1 user message + keeps generating if user navigates away)
 		void startChatRun({
 			chatId: created.id,
@@ -1025,30 +1038,19 @@ function MobileAppShell() {
 						/>
 					</View>
 				)}
-				{/* Command Centre Mobile Home Screen (ported from Desktop HomeCommandCenter) */}
+				{/* Clean Minimal Mobile Home Screen: Recent Chat + New Chat with Teach/Practice Chooser */}
 				<View style={[styles.tabLayer, route === "learn" ? styles.tabVisible : styles.tabHidden]}>
 					<HomeCommandCenterMobile
 						chats={chats}
-						topics={topics}
-						notes={notes}
-						nodes={nodes}
-						dueCardsCount={dueCardsCount}
-						totalCardsCount={totalCardsCount}
-						streak={streak}
 						homePrompt={homePrompt}
 						onChangeHomePrompt={updateHomePrompt}
-						onSubmitPrompt={(text) => {
-							if (text.trim()) void openNewSession("teach", text);
+						onSubmitPrompt={(text, kind) => {
+							if (text.trim()) void openNewSession(kind, text);
 						}}
 						onResumeChat={(id) => {
 							setActiveChatId(id);
 							setRoute("chat");
 						}}
-						onStartPractice={() => void startPracticeFlow()}
-						onGoLearn={() => goTab("learnHub")}
-						onOpenReview={() => goTab("cards")}
-						onOpenKnowledge={() => goTab("graph")}
-						onOpenDrawer={openDrawer}
 					/>
 				</View>
 			</Animated.View>

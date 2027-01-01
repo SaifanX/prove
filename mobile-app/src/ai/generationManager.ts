@@ -9,7 +9,12 @@ import { parseAttachmentJson, readAttachmentBase64 } from "../lib/attachments";
 import { scheduleCloudSync } from "../lib/convex-auth";
 import { loadProviderConfig } from "../lib/secure-config";
 import type { AgentStepItem, ChatAttachment, SyncChat, SyncGraphNode, SyncMessage } from "../types";
-import { callAiProvider, getActiveModelLabel } from "./providers";
+import {
+	callAiProvider,
+	deriveFallbackChatTitle,
+	generateChatTitle,
+	getActiveModelLabel,
+} from "./providers";
 import { buildToolContext } from "./tools";
 
 export interface StoppedRunSnapshot {
@@ -220,9 +225,20 @@ export async function startChatRun(params: RunTurnParams): Promise<{
 					(loaded.title === "New Lesson" || loaded.title === "Practice Session") &&
 					userText
 				) {
-					const nextTitle = userText.slice(0, 42).trim();
-					await renameChat(chatId, nextTitle);
-					loaded.title = nextTitle;
+					const fallbackTitle = deriveFallbackChatTitle(userText);
+					await renameChat(chatId, fallbackTitle);
+					loaded.title = fallbackTitle;
+					void loadProviderConfig()
+						.then((titleCfg) => generateChatTitle(titleCfg, userText))
+						.then(async (aiTitle) => {
+							if (!aiTitle || aiTitle === fallbackTitle) return;
+							const latest = await getChatWithMessages(chatId);
+							if (latest && latest.title === fallbackTitle) {
+								await renameChat(chatId, aiTitle);
+								scheduleCloudSync();
+							}
+						})
+						.catch(() => {});
 				}
 				params.onUserSaved?.(loaded, userMsg);
 			}

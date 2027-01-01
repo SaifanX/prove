@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { deriveFallbackChatTitle } from "../src/ai/providers";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const REPO_ROOT = path.resolve(ROOT, "..");
@@ -93,5 +94,17 @@ describe("UI overhaul architecture checks", () => {
 			secs.map((s) => s.label),
 			["Pinned", "Today", "Yesterday", "Previous 7 days", "Older"],
 		);
+	});
+
+	it("keeps mobile Home focused on 2 items (recent chat + new chat chooser) and derives clean chat titles", () => {
+		const homeSrc = readMobile("src/screens/HomeCommandCenterMobile.tsx");
+		assert.match(homeSrc, /MOST RECENT CHAT/);
+		assert.match(homeSrc, /Choose session mode/);
+		assert.match(homeSrc, /Teach/);
+		assert.match(homeSrc, /Practice/);
+		assert.doesNotMatch(homeSrc, /KNOWLEDGE SPACES/);
+		assert.doesNotMatch(homeSrc, /RECENT NOTES/);
+		assert.equal(deriveFallbackChatTitle("Can you please explain Gauss's law and electric flux?"), "Gauss's Law and Electric Flux");
+		assert.equal(deriveFallbackChatTitle("/quiz Newton's laws of motion"), "Newton's Laws of Motion");
 	});
 });
