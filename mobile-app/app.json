@@ -31,7 +31,8 @@
       "expo-notifications",
       "expo-asset",
       "expo-camera",
-      "expo-audio"
+      "expo-audio",
+      "./plugins/withFocusShield"
     ],
     "extra": {
       "eas": {

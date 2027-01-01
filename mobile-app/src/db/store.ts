@@ -200,6 +200,7 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 		try { await db.execAsync("ALTER TABLE flashcards ADD COLUMN version INTEGER DEFAULT 1"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE study_events ADD COLUMN date_key TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE study_events ADD COLUMN minutes INTEGER DEFAULT 0"); } catch { /* exists */ }
+		try { await db.execAsync("ALTER TABLE study_events ADD COLUMN meta_json TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE chats ADD COLUMN mode TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE chats ADD COLUMN topic_id TEXT"); } catch { /* exists */ }
 		try { await db.execAsync("ALTER TABLE chats ADD COLUMN archived INTEGER DEFAULT 0"); } catch { /* exists */ }
@@ -753,19 +754,165 @@ export async function setQuestionDraft(messageId: string, json: string | null): 
 	}
 }
 
-export async function logStudyEvent(kind: "review" | "focus" | "chat", minutes = 0): Promise<void> {
+export async function logStudyEvent(
+	kind: "review" | "focus" | "chat" | "session_study" | "intercept" | "app_leave",
+	minutes = 0,
+	meta?: Record<string, unknown>,
+): Promise<void> {
 	const db = await getDb();
 	const id = makeId("ev");
 	const createdAt = new Date().toISOString();
 	const dateKey = localDateKey(new Date());
+	const metaJson = meta ? JSON.stringify(meta) : null;
 	await db.withTransactionAsync(async () => {
 		await db.runAsync(
-			"INSERT INTO study_events (id, date_key, kind, minutes, created_at) VALUES (?, ?, ?, ?, ?)",
-			[id, dateKey, kind, minutes, createdAt],
+			"INSERT INTO study_events (id, date_key, kind, minutes, created_at, meta_json) VALUES (?, ?, ?, ?, ?, ?)",
+			[id, dateKey, kind, minutes, createdAt, metaJson],
 		);
-		await enqueueOutboxOp(db, "study_event", id, "upsert", 1, { id, dateKey, kind, minutes, createdAt });
+		// Keep outbox compatible with core study_event sync kinds; local shield telemetry stays crisp offline too
+		if (kind === "focus" || kind === "review" || kind === "chat" || kind === "session_study") {
+			await enqueueOutboxOp(db, "study_event", id, "upsert", 1, { id, dateKey, kind, minutes, createdAt });
+		}
 	});
 	emitStoreChange("study");
+}
+
+export interface AnalyticsRawData {
+	studyEvents: {
+		id: string;
+		dateKey: string;
+		kind: string;
+		minutes: number;
+		createdAt: string;
+		metaJson?: string;
+	}[];
+	messages: {
+		id: string;
+		chatId: string;
+		role: string;
+		createdAt: string;
+	}[];
+	chats: {
+		id: string;
+		title: string;
+		kind: "teach" | "practice";
+		updatedAt: string;
+	}[];
+	calibrations: {
+		confidence: number;
+		isCorrect: boolean;
+		createdAt: string;
+	}[];
+	flashcards: {
+		id: string;
+		deck: string;
+		front: string;
+		dueAt: string;
+		intervalDays: number;
+		ease: number;
+		reps: number;
+		lapses: number;
+	}[];
+	nodes: {
+		id: string;
+		name: string;
+		sessionId?: string;
+	}[];
+	chains: {
+		id: string;
+		premises: string[];
+		conclusion: string;
+	}[];
+}
+
+export async function getAnalyticsRawData(): Promise<AnalyticsRawData> {
+	const db = await getDb();
+	const [eventRows, msgRows, chatRows, calRows, cardRows, nodeRows, chainRows] = await Promise.all([
+		db.getAllAsync<{
+			id: string;
+			date_key: string | null;
+			kind: string;
+			minutes: number | null;
+			created_at: string;
+			meta_json?: string | null;
+		}>("SELECT id, date_key, kind, minutes, created_at, meta_json FROM study_events ORDER BY created_at DESC LIMIT 2000"),
+		db.getAllAsync<{ id: string; chat_id: string; role: string; created_at: string }>(
+			"SELECT id, chat_id, role, created_at FROM messages WHERE role = 'user' ORDER BY created_at DESC LIMIT 2500",
+		),
+		db.getAllAsync<{ id: string; title: string; kind: string; updated_at: string }>(
+			"SELECT id, title, kind, updated_at FROM chats ORDER BY updated_at DESC",
+		),
+		db.getAllAsync<{ confidence: number; is_correct: number; created_at: string }>(
+			"SELECT confidence, is_correct, created_at FROM calibration_events ORDER BY created_at DESC LIMIT 1000",
+		),
+		db.getAllAsync<{
+			id: string;
+			deck: string;
+			front: string;
+			due_at: string;
+			interval_days: number;
+			ease: number;
+			reps: number;
+			lapses: number;
+		}>("SELECT id, deck, front, due_at, interval_days, ease, reps, lapses FROM flashcards WHERE COALESCE(deleted, 0) = 0"),
+		db.getAllAsync<{ id: string; name: string; session_id: string | null }>(
+			"SELECT id, name, session_id FROM graph_nodes WHERE COALESCE(deleted, 0) = 0",
+		),
+		db.getAllAsync<{ id: string; premises_json: string; conclusion: string }>(
+			"SELECT id, premises_json, conclusion FROM graph_chains",
+		),
+	]);
+
+	return {
+		studyEvents: eventRows.map((r) => ({
+			id: r.id,
+			dateKey: r.date_key || r.created_at.slice(0, 10),
+			kind: r.kind,
+			minutes: Number(r.minutes ?? 0),
+			createdAt: r.created_at,
+			metaJson: r.meta_json ?? undefined,
+		})),
+		messages: msgRows.map((m) => ({
+			id: m.id,
+			chatId: m.chat_id,
+			role: m.role,
+			createdAt: m.created_at,
+		})),
+		chats: chatRows.map((c) => ({
+			id: c.id,
+			title: c.title,
+			kind: c.kind === "practice" ? "practice" : "teach",
+			updatedAt: c.updated_at,
+		})),
+		calibrations: calRows.map((r) => ({
+			confidence: r.confidence,
+			isCorrect: r.is_correct === 1,
+			createdAt: r.created_at,
+		})),
+		flashcards: cardRows.map((c) => ({
+			id: c.id,
+			deck: c.deck || "General",
+			front: c.front,
+			dueAt: c.due_at,
+			intervalDays: c.interval_days,
+			ease: c.ease,
+			reps: c.reps,
+			lapses: c.lapses,
+		})),
+		nodes: nodeRows.map((n) => ({
+			id: n.id,
+			name: n.name,
+			sessionId: n.session_id ?? undefined,
+		})),
+		chains: chainRows.map((ch) => {
+			let premises: string[] = [];
+			try {
+				const parsed = JSON.parse(ch.premises_json) as unknown;
+				if (Array.isArray(parsed)) premises = parsed.filter((x): x is string => typeof x === "string");
+			} catch { /* ignore */ }
+			return { id: ch.id, premises, conclusion: ch.conclusion };
+		}),
+	};
 }
 
 export async function getRestDays(): Promise<string[]> {

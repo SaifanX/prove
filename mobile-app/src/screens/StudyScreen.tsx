@@ -1,21 +1,40 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import * as Notifications from "expo-notifications";
-import { Bell, Flame, Pause, Play, RotateCcw } from "lucide-react-native";
-import { getMeta, getRestDays, getStudyActivityDates, logStudyEvent, setMeta, setRestDays as persistRestDays, subscribeStoreChanges } from "../db/store";
+import { BarChart3, Bell, Flame, Lock, Pause, Play, RotateCcw, Shield } from "lucide-react-native";
+import {
+	getAnalyticsRawData,
+	getMeta,
+	getRestDays,
+	getStudyActivityDates,
+	logStudyEvent,
+	setMeta,
+	setRestDays as persistRestDays,
+	subscribeStoreChanges,
+} from "../db/store";
+import { computeLearningAnalytics, type LearningAnalyticsSummary } from "../lib/learning-analytics";
 import { scheduleCloudSync } from "../lib/convex-auth";
 import { haptic } from "../lib/haptics";
+import {
+	engageFocusLock,
+	loadFocusShieldConfig,
+	releaseFocusLock,
+	syncNativeInterceptsToSqlite,
+} from "../native/focusShield";
 import { WheelPicker } from "../components/WheelPicker";
+import { ProgressAnalyticsPanels } from "../components/ProgressAnalyticsPanels";
+import { FocusShieldPanel } from "../components/FocusShieldPanel";
+import { useTheme } from "../theme/themes";
+import { TYPE } from "../theme/typography";
+import { useDialog } from "../components/DialogProvider";
 
 const MINUTES_1_TO_180 = Array.from({ length: 180 }, (_, i) => i + 1);
 const HOURS_1_TO_12 = Array.from({ length: 12 }, (_, i) => i + 1);
 const MINS_0_TO_59 = Array.from({ length: 60 }, (_, i) => i);
 const AMPM_OPTS = ["AM", "PM"] as const;
-import { useTheme } from "../theme/themes";
-import { TYPE } from "../theme/typography";
-import { useDialog } from "../components/DialogProvider";
 
 type TimerPreset = "sprint5" | "focus25" | "break5" | "custom";
+type ProgressTab = "overview" | "patterns" | "shield";
 
 interface PersistedTimerState {
 	preset: TimerPreset;
@@ -38,11 +57,24 @@ function dateKey(d: Date): string {
 	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
+export function StudyScreen({
+	onStudyChange,
+	onStartWeakPractice,
+	onOpenCards,
+}: {
+	onStudyChange?: () => void;
+	onStartWeakPractice?: (promptText: string) => void;
+	onOpenCards?: () => void;
+}) {
 	const { theme } = useTheme();
 	const dialog = useDialog();
+	const [subTab, setSubTab] = useState<ProgressTab>("overview");
 	const [dates, setDates] = useState<string[]>([]);
 	const [restDays, setRestDays] = useState<string[]>([]);
+	const [analytics, setAnalytics] = useState<LearningAnalyticsSummary | null>(null);
+	const [selectedDayKey, setSelectedDayKey] = useState<string | null>(null);
+	const [lockShieldWithTimer, setLockShieldWithTimer] = useState(true);
+
 	const [preset, setPreset] = useState<TimerPreset>("focus25");
 	const [durationSec, setDurationSec] = useState(PRESET_SECONDS.focus25);
 	const [customMinutes, setCustomMinutes] = useState(25);
@@ -73,13 +105,18 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 	}, []);
 
 	const refreshActivity = useCallback(async () => {
-		const [activity, restList, remRaw] = await Promise.all([
+		await syncNativeInterceptsToSqlite();
+		const [activity, restList, remRaw, rawAnalytics, shieldCfg] = await Promise.all([
 			getStudyActivityDates(),
 			getRestDays(),
 			getMeta("reminder_config"),
+			getAnalyticsRawData(),
+			loadFocusShieldConfig(),
 		]);
 		setDates(activity);
 		setRestDays(restList);
+		setAnalytics(computeLearningAnalytics(rawAnalytics));
+		setLockShieldWithTimer(shieldCfg.lockDuringTimer);
 		if (remRaw) {
 			try {
 				const rc = JSON.parse(remRaw) as { hour?: number; minute?: number; enabled?: boolean };
@@ -92,7 +129,7 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 
 	useEffect(() => {
 		return subscribeStoreChanges((area) => {
-			if (area === "study" || area === "sync") {
+			if (area === "study" || area === "flashcards" || area === "graph" || area === "chats" || area === "sync") {
 				void refreshActivity();
 			}
 		});
@@ -116,6 +153,7 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 			lastCompletedEndAtMs: completedEndAtMs,
 			notifId: null,
 		});
+		void releaseFocusLock();
 		if (finishedPreset === "break5") {
 			dialog.toast("Break finished — ready to focus", "info");
 			return;
@@ -171,7 +209,6 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 		}
 	};
 
-	// Wall-clock timer synced with SQLite so navigation & force-close never drop state
 	useEffect(() => {
 		if (!endAtMs) return;
 		const tick = () => {
@@ -199,12 +236,16 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 			setRemainingSec(pausedLeft);
 			setEndAtMs(null);
 			await cancelNotif();
+			await releaseFocusLock();
 			await persistTimer({ preset, durationSec, remainingSec: pausedLeft, endAtMs: null, notifId: null });
 			return;
 		}
 		const target = Date.now() + Math.max(1, remainingSec) * 1000;
 		setEndAtMs(target);
 		await cancelNotif();
+		if (lockShieldWithTimer && preset !== "break5") {
+			await engageFocusLock(Math.max(1, Math.ceil(remainingSec / 60)));
+		}
 		let newNotifId: string | null = null;
 		try {
 			newNotifId = await Notifications.scheduleNotificationAsync({
@@ -215,13 +256,14 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 				trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: new Date(target) },
 			});
 			notifIdRef.current = newNotifId;
-		} catch { /* notification optional if permission denied */ }
+		} catch { /* notification optional */ }
 		await persistTimer({ preset, durationSec, remainingSec, endAtMs: target, notifId: newNotifId });
 	};
 
 	const selectPreset = async (next: Exclude<TimerPreset, "custom">) => {
 		haptic.select();
 		await cancelNotif();
+		await releaseFocusLock();
 		const nextSec = PRESET_SECONDS[next];
 		setEndAtMs(null);
 		setPreset(next);
@@ -234,6 +276,7 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 	const resetTimer = async () => {
 		haptic.select();
 		await cancelNotif();
+		await releaseFocusLock();
 		setEndAtMs(null);
 		setRemainingSec(durationSec);
 		await persistTimer({ preset, durationSec, remainingSec: durationSec, endAtMs: null, notifId: null });
@@ -256,7 +299,6 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 			const k = dateKey(d);
 			cells.push({ key: k, count: counts.get(k) ?? 0, rest: restSet.has(k) });
 		}
-		// True 12 vertical columns × 7 days
 		const weeks: { key: string; count: number; rest: boolean }[][] = [];
 		for (let i = 0; i < cells.length; i += 7) {
 			weeks.push(cells.slice(i, i + 7));
@@ -304,16 +346,13 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 	const saveReminder = async (hour: number, minute: number, enabled: boolean) => {
 		const prevId = await getMeta("reminder_notif_id");
 		if (!enabled) {
-			if (prevId) {
-				await Notifications.cancelScheduledNotificationAsync(prevId).catch(() => {});
-			}
+			if (prevId) await Notifications.cancelScheduledNotificationAsync(prevId).catch(() => {});
 			setRemEnabled(false);
 			await setMeta("reminder_config", JSON.stringify({ hour, minute, enabled: false }));
 			await setMeta("reminder_notif_id", "");
 			dialog.toast("Daily reminder turned off");
 			return;
 		}
-		// Verify permission & schedule new notification BEFORE cancelling old reminder
 		const perm = await Notifications.requestPermissionsAsync();
 		if (!perm.granted) {
 			dialog.toast("Enable notifications in Android settings — existing reminder unchanged", "error");
@@ -345,224 +384,301 @@ export function StudyScreen({ onStudyChange }: { onStudyChange?: () => void }) {
 	};
 
 	const clock = `${String(Math.floor(remainingSec / 60)).padStart(2, "0")}:${String(remainingSec % 60).padStart(2, "0")}`;
+	const selectedDayBucket = selectedDayKey ? analytics?.dailyBuckets[selectedDayKey] : undefined;
 
 	return (
-		<ScrollView style={[styles.root, { backgroundColor: theme.background }]} contentContainerStyle={{ paddingHorizontal: 20, paddingVertical: 20, gap: 28 }}>
-			{/* Bare poster-scale timer section (no card box) */}
-			<View style={{ gap: 14, paddingBottom: 24, borderBottomWidth: 1, borderBottomColor: theme.hairline }}>
-				<View style={styles.rowBetween}>
-					<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>FOCUS TIMER</Text>
-					<View style={{ flexDirection: "row", gap: 4 }}>
-						{([
-							["sprint5", "5m"],
-							["focus25", "25m"],
-							["break5", "Break"],
-						] as const).map(([m, label]) => (
-							<Pressable
-								key={m}
-								onPress={() => void selectPreset(m)}
-								style={[
-									styles.modeChip,
-									preset === m && { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
-								]}
-							>
-								<Text style={[styles.modeText, { color: preset === m ? theme.text : theme.textMuted }]}>
-									{label}
-								</Text>
-							</Pressable>
-						))}
-					</View>
-				</View>
-				{running ? (
-					<Text style={[TYPE.monoTimer, { color: theme.text, textAlign: "center", marginVertical: 4 }]}>{clock}</Text>
-				) : (
-					<View style={styles.wheelStage}>
-						<WheelPicker
-							items={MINUTES_1_TO_180}
-							selectedValue={customMinutes}
-							onValueChange={(m) => {
-								const nextSec = m * 60;
-								setPreset("custom");
-								setCustomMinutes(m);
-								setDurationSec(nextSec);
-								setRemainingSec(nextSec);
-								void persistTimer({ preset: "custom", durationSec: nextSec, remainingSec: nextSec, endAtMs: null, notifId: null });
+		<View style={[styles.root, { backgroundColor: theme.background }]}>
+			{/* Segmented Header Tabs */}
+			<View style={[styles.topSegWrap, { borderBottomColor: theme.hairline }]}>
+				{(
+					[
+						{ id: "overview", label: "Overview", Icon: Flame },
+						{ id: "patterns", label: "Patterns", Icon: BarChart3 },
+						{ id: "shield", label: "Shield", Icon: Shield },
+					] as const
+				).map(({ id, label, Icon }) => {
+					const active = subTab === id;
+					return (
+						<Pressable
+							key={id}
+							onPress={() => {
+								haptic.select();
+								setSubTab(id);
 							}}
-							formatLabel={(m) => String(m).padStart(2, "0")}
-							width={92}
-						/>
-						<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>MIN</Text>
-					</View>
-				)}
-				<View style={styles.timerRow}>
-					<Pressable style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void toggleTimer()}>
-						{running ? <Pause color={theme.primaryFg} size={15} /> : <Play color={theme.primaryFg} size={15} />}
-						<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
-							{running ? "Pause" : "Start"}
-						</Text>
-					</Pressable>
-					<Pressable style={[styles.resetBtn, { borderColor: theme.border }]} onPress={() => void resetTimer()}>
-						<RotateCcw color={theme.text} size={15} />
-					</Pressable>
-				</View>
+							style={[
+								styles.topSegBtn,
+								{
+									backgroundColor: active ? theme.primaryBg : theme.surface,
+									borderColor: active ? theme.primaryBg : theme.hairline,
+								},
+							]}
+						>
+							<Icon color={active ? theme.primaryFg : theme.textMuted} size={13} />
+							<Text style={{ color: active ? theme.primaryFg : theme.text, fontSize: 12, fontWeight: "700" }}>
+								{label}
+							</Text>
+						</Pressable>
+					);
+				})}
 			</View>
 
-			{/* Bare streak & 12-week heatmap directly on background */}
-			<View style={{ gap: 12, paddingBottom: 24, borderBottomWidth: 1, borderBottomColor: theme.hairline }}>
-				<View style={styles.rowBetween}>
-					<View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-						<Flame color={stats.streak > 0 ? theme.warning : theme.textMuted} size={15} />
-						<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>
-							{`${stats.streak}D STREAK · BEST ${stats.longest} · ${stats.activeDays} ACTIVE`}
-						</Text>
-					</View>
-					<Pressable
-						style={[styles.restBtn, { borderColor: theme.border, backgroundColor: stats.restToday ? theme.surfaceAlt : "transparent" }]}
-						onPress={() => void toggleRestToday()}
-					>
-						<Text style={[styles.restText, { color: theme.text }]}>
-							{stats.restToday ? "Undo rest" : "Rest day"}
-						</Text>
-					</Pressable>
-				</View>
-				<ScrollView horizontal showsHorizontalScrollIndicator={false}>
-					<View style={styles.weeksRow}>
-						{stats.weeks.map((week, wi) => (
-							<View key={wi} style={styles.weekCol}>
-								{week.map((c) => (
-									<View
-										key={c.key}
-										style={[
-											styles.cell,
-											{
-												backgroundColor:
-													c.count >= 3
-														? theme.primaryBg
-														: c.count >= 1
-															? theme.textMuted
-															: c.rest
-																? `${theme.warning}88`
-																: theme.surfaceAlt,
-											},
-										]}
-									/>
-								))}
+			<ScrollView style={styles.root} contentContainerStyle={{ paddingHorizontal: 18, paddingVertical: 18, gap: 22 }}>
+				{subTab === "patterns" && analytics ? (
+					<ProgressAnalyticsPanels
+						analytics={analytics}
+						onInsightAction={(kind) => {
+							if (kind === "enable_shield") setSubTab("shield");
+							else if (kind === "review_due") onOpenCards?.();
+							else if (kind === "focus_sprint") {
+								setSubTab("overview");
+								void selectPreset("sprint5");
+							} else if (kind === "practice_weak") {
+								const weak = analytics.retention.weakestCards[0];
+								const prompt = weak
+									? `Practice weak concepts around "${weak.deck}": ${weak.front}`
+									: "Run a quick diagnostic practice drill on my high-confidence mistakes and weakest topics.";
+								onStartWeakPractice?.(prompt);
+							}
+						}}
+						onPracticeDeck={(deck) => {
+							onStartWeakPractice?.(`Practice due & struggling concepts from my "${deck}" flashcard deck.`);
+						}}
+					/>
+				) : subTab === "shield" ? (
+					<FocusShieldPanel
+						interceptsToday={analytics?.focusResilience.interceptsToday ?? 0}
+						onShieldUpdated={() => void refreshActivity()}
+					/>
+				) : (
+					<>
+						{/* Compact Today Hero Row */}
+						<View style={styles.statGrid}>
+							<View style={[styles.statBox, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+								<Text style={[styles.statNum, { color: theme.text }]}>{analytics?.todayMinutes ?? 0}m</Text>
+								<Text style={[styles.statLabel, { color: theme.textMuted }]}>TODAY</Text>
 							</View>
-						))}
-					</View>
-				</ScrollView>
-			</View>
+							<View style={[styles.statBox, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+								<Text style={[styles.statNum, { color: stats.streak > 0 ? theme.warning : theme.text }]}>{stats.streak}d</Text>
+								<Text style={[styles.statLabel, { color: theme.textMuted }]}>STREAK</Text>
+							</View>
+							<View style={[styles.statBox, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+								<Text style={[styles.statNum, { color: theme.accent }]}>{analytics?.focusResilience.interceptsToday ?? 0}</Text>
+								<Text style={[styles.statLabel, { color: theme.textMuted }]}>BLOCKED</Text>
+							</View>
+							<Pressable
+								onPress={() => onOpenCards?.()}
+								style={[styles.statBox, { backgroundColor: theme.surface, borderColor: theme.hairline }]}
+							>
+								<Text style={[styles.statNum, { color: theme.text }]}>{analytics?.retention.dueCount ?? 0}</Text>
+								<Text style={[styles.statLabel, { color: theme.textMuted }]}>DUE</Text>
+							</Pressable>
+						</View>
 
-			{/* Clean hairline reminder section */}
-			<View style={{ gap: 14 }}>
-				<View style={styles.rowBetween}>
-					<View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-						<Bell color={remEnabled ? theme.success : theme.textMuted} size={15} />
-						<Text style={[styles.label, { color: theme.textMuted }]}>DAILY REMINDER</Text>
-					</View>
-					<Text style={{ color: remEnabled ? theme.success : theme.textMuted, fontSize: 11, fontWeight: "600" }}>
-						{remEnabled ? formatReminderTime(remHour, remMinute) : "OFF"}
-					</Text>
-				</View>
+						{/* Focus Timer */}
+						<View style={{ gap: 14, paddingBottom: 22, borderBottomWidth: 1, borderBottomColor: theme.hairline }}>
+							<View style={styles.rowBetween}>
+								<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>FOCUS TIMER</Text>
+								<View style={{ flexDirection: "row", gap: 4 }}>
+									{([
+										["sprint5", "5m"],
+										["focus25", "25m"],
+										["break5", "Break"],
+									] as const).map(([m, label]) => (
+										<Pressable
+											key={m}
+											onPress={() => void selectPreset(m)}
+											style={[
+												styles.modeChip,
+												preset === m && { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+											]}
+										>
+											<Text style={[styles.modeText, { color: preset === m ? theme.text : theme.textMuted }]}>
+												{label}
+											</Text>
+										</Pressable>
+									))}
+								</View>
+							</View>
+							{running ? (
+								<Text style={[TYPE.monoTimer, { color: theme.text, textAlign: "center", marginVertical: 4 }]}>{clock}</Text>
+							) : (
+								<View style={styles.wheelStage}>
+									<WheelPicker
+										items={MINUTES_1_TO_180}
+										selectedValue={customMinutes}
+										onValueChange={(m) => {
+											const nextSec = m * 60;
+											setPreset("custom");
+											setCustomMinutes(m);
+											setDurationSec(nextSec);
+											setRemainingSec(nextSec);
+											void persistTimer({ preset: "custom", durationSec: nextSec, remainingSec: nextSec, endAtMs: null, notifId: null });
+										}}
+										formatLabel={(m) => String(m).padStart(2, "0")}
+										width={92}
+									/>
+									<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>MIN</Text>
+								</View>
+							)}
+							<View style={styles.timerRow}>
+								<Pressable style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]} onPress={() => void toggleTimer()}>
+									{running ? <Pause color={theme.primaryFg} size={15} /> : <Play color={theme.primaryFg} size={15} />}
+									<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
+										{running ? "Pause" : "Start"}
+									</Text>
+								</Pressable>
+								<Pressable style={[styles.resetBtn, { borderColor: theme.border }]} onPress={() => void resetTimer()}>
+									<RotateCcw color={theme.text} size={15} />
+								</Pressable>
+							</View>
+							<Pressable
+								onPress={() => setSubTab("shield")}
+								style={[styles.shieldLinkPill, { backgroundColor: theme.surface, borderColor: lockShieldWithTimer ? theme.accent : theme.hairline }]}
+							>
+								<Lock color={lockShieldWithTimer ? theme.accent : theme.textMuted} size={12} />
+								<Text style={{ color: theme.text, fontSize: 11, fontWeight: "600", flex: 1 }}>
+									{lockShieldWithTimer
+										? "Focus Shield auto-locks distractions during Focus blocks"
+										: "Focus Shield auto-lock is off"}
+								</Text>
+								<Text style={{ color: theme.textMuted, fontSize: 11 }}>Configure →</Text>
+							</Pressable>
+						</View>
 
-				<View style={styles.wheelStage}>
-					<WheelPicker
-						items={HOURS_1_TO_12}
-						selectedValue={remHour % 12 === 0 ? 12 : remHour % 12}
-						onValueChange={(h12) => {
-							const isPm = remHour >= 12;
-							setRemHour(isPm ? (h12 === 12 ? 12 : h12 + 12) : h12 === 12 ? 0 : h12);
-						}}
-						formatLabel={(h) => String(h).padStart(2, "0")}
-						width={64}
-					/>
-					<Text style={{ color: theme.textMuted, fontSize: 20, fontWeight: "700" }}>:</Text>
-					<WheelPicker
-						items={MINS_0_TO_59}
-						selectedValue={remMinute}
-						onValueChange={(m) => setRemMinute(m)}
-						formatLabel={(m) => String(m).padStart(2, "0")}
-						width={64}
-					/>
-					<WheelPicker
-						items={AMPM_OPTS}
-						selectedValue={remHour >= 12 ? "PM" : "AM"}
-						onValueChange={(ap) => {
-							const h12 = remHour % 12;
-							setRemHour(ap === "PM" ? h12 + 12 : h12);
-						}}
-						width={62}
-					/>
-				</View>
+						{/* Tappable 12-week heatmap */}
+						<View style={{ gap: 12, paddingBottom: 22, borderBottomWidth: 1, borderBottomColor: theme.hairline }}>
+							<View style={styles.rowBetween}>
+								<Text style={[TYPE.monoLabel, { color: theme.textMuted }]}>
+									{`${stats.streak}D STREAK · BEST ${stats.longest} · ${stats.activeDays} ACTIVE`}
+								</Text>
+								<Pressable
+									style={[styles.restBtn, { borderColor: theme.border, backgroundColor: stats.restToday ? theme.surfaceAlt : "transparent" }]}
+									onPress={() => void toggleRestToday()}
+								>
+									<Text style={[styles.restText, { color: theme.text }]}>
+										{stats.restToday ? "Undo rest" : "Rest day"}
+									</Text>
+								</Pressable>
+							</View>
+							<ScrollView horizontal showsHorizontalScrollIndicator={false}>
+								<View style={styles.weeksRow}>
+									{stats.weeks.map((week, wi) => (
+										<View key={wi} style={styles.weekCol}>
+											{week.map((c) => {
+												const isSel = selectedDayKey === c.key;
+												return (
+													<Pressable
+														key={c.key}
+														onPress={() => {
+															haptic.select();
+															setSelectedDayKey(isSel ? null : c.key);
+														}}
+														style={[
+															styles.cell,
+															{
+																borderWidth: isSel ? 1.5 : 0,
+																borderColor: theme.accent,
+																backgroundColor:
+																	c.count >= 3
+																		? theme.primaryBg
+																		: c.count >= 1
+																			? theme.textMuted
+																			: c.rest
+																				? `${theme.warning}88`
+																				: theme.surfaceAlt,
+															},
+														]}
+													/>
+												);
+											})}
+										</View>
+									))}
+								</View>
+							</ScrollView>
+							{selectedDayKey ? (
+								<Text style={{ color: theme.textMuted, fontSize: 11 }}>
+									{selectedDayKey}: {selectedDayBucket ? `${selectedDayBucket.minutes}m studied · ${selectedDayBucket.actions} actions · ${selectedDayBucket.intercepts} blocked` : "No study activity logged"}
+								</Text>
+							) : null}
+						</View>
 
-				<View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-					{([0, 15, 30, 45] as const).map((m) => (
-						<Pressable
-							key={m}
-							onPress={() => setRemMinute(m)}
-							style={[
-								styles.modeChip,
-								{
-									borderColor: remMinute === m ? theme.text : theme.hairline,
-									backgroundColor: remMinute === m ? theme.surfaceAlt : theme.background,
-								},
-							]}
-						>
-							<Text style={{ fontSize: 11, fontWeight: "600", color: remMinute === m ? theme.text : theme.textMuted }}>
-								:{String(m).padStart(2, "0")}
-							</Text>
-						</Pressable>
-					))}
-					{([[8, "8 AM"], [12, "12 PM"], [17, "5 PM"], [20, "8 PM"], [22, "10 PM"]] as const).map(([h, lbl]) => (
-						<Pressable
-							key={h}
-							onPress={() => { setRemHour(h); setRemMinute(0); }}
-							style={[
-								styles.modeChip,
-								{
-									borderColor: remHour === h && remMinute === 0 ? theme.text : theme.hairline,
-									backgroundColor: remHour === h && remMinute === 0 ? theme.surfaceAlt : theme.background,
-								},
-							]}
-						>
-							<Text style={{ fontSize: 11, color: remHour === h && remMinute === 0 ? theme.text : theme.textMuted }}>
-								{lbl}
-							</Text>
-						</Pressable>
-					))}
-				</View>
+						{/* Clean Daily Reminder */}
+						<View style={{ gap: 14 }}>
+							<View style={styles.rowBetween}>
+								<View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+									<Bell color={remEnabled ? theme.success : theme.textMuted} size={15} />
+									<Text style={[styles.label, { color: theme.textMuted }]}>DAILY REMINDER</Text>
+								</View>
+								<Text style={{ color: remEnabled ? theme.success : theme.textMuted, fontSize: 11, fontWeight: "600" }}>
+									{remEnabled ? formatReminderTime(remHour, remMinute) : "OFF"}
+								</Text>
+							</View>
 
-				<View style={styles.timerRow}>
-					<Pressable
-						style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]}
-						onPress={() => void saveReminder(remHour, remMinute, true)}
-					>
-						<Bell color={theme.primaryFg} size={14} />
-						<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
-							{remEnabled ? "Update Reminder" : `Set ${formatReminderTime(remHour, remMinute)}`}
-						</Text>
-					</Pressable>
-					{remEnabled && (
-						<Pressable
-							style={[styles.resetBtn, { width: 64, borderColor: theme.border }]}
-							onPress={() => void saveReminder(remHour, remMinute, false)}
-						>
-							<Text style={{ color: theme.error, fontSize: 12, fontWeight: "600" }}>Off</Text>
-						</Pressable>
-					)}
-				</View>
-			</View>
-		</ScrollView>
+							<View style={styles.wheelStage}>
+								<WheelPicker
+									items={HOURS_1_TO_12}
+									selectedValue={remHour % 12 === 0 ? 12 : remHour % 12}
+									onValueChange={(h12) => {
+										const isPm = remHour >= 12;
+										setRemHour(isPm ? (h12 === 12 ? 12 : h12 + 12) : h12 === 12 ? 0 : h12);
+									}}
+									formatLabel={(h) => String(h).padStart(2, "0")}
+									width={64}
+								/>
+								<Text style={{ color: theme.textMuted, fontSize: 20, fontWeight: "700" }}>:</Text>
+								<WheelPicker
+									items={MINS_0_TO_59}
+									selectedValue={remMinute}
+									onValueChange={(m) => setRemMinute(m)}
+									formatLabel={(m) => String(m).padStart(2, "0")}
+									width={64}
+								/>
+								<WheelPicker
+									items={AMPM_OPTS}
+									selectedValue={remHour >= 12 ? "PM" : "AM"}
+									onValueChange={(ap) => {
+										const h12 = remHour % 12;
+										setRemHour(ap === "PM" ? h12 + 12 : h12);
+									}}
+									width={62}
+								/>
+							</View>
+
+							<View style={styles.timerRow}>
+								<Pressable
+									style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]}
+									onPress={() => void saveReminder(remHour, remMinute, true)}
+								>
+									<Bell color={theme.primaryFg} size={14} />
+									<Text style={{ color: theme.primaryFg, fontWeight: "600", fontSize: 13 }}>
+										{remEnabled ? "Update Reminder" : `Set ${formatReminderTime(remHour, remMinute)}`}
+									</Text>
+								</Pressable>
+								{remEnabled && (
+									<Pressable
+										style={[styles.resetBtn, { width: 64, borderColor: theme.border }]}
+										onPress={() => void saveReminder(remHour, remMinute, false)}
+									>
+										<Text style={{ color: theme.error, fontSize: 12, fontWeight: "600" }}>Off</Text>
+									</Pressable>
+								)}
+							</View>
+						</View>
+					</>
+				)}
+			</ScrollView>
+		</View>
 	);
 }
 
 const styles = StyleSheet.create({
 	root: { flex: 1 },
+	topSegWrap: { flexDirection: "row", gap: 8, paddingHorizontal: 18, paddingVertical: 10, borderBottomWidth: 1 },
+	topSegBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, borderWidth: 1, borderRadius: 9, paddingVertical: 8 },
 	statGrid: { flexDirection: "row", gap: 8 },
-	statBox: { flex: 1, borderWidth: 1, borderRadius: 10, paddingVertical: 14, alignItems: "center", gap: 2 },
-	statNum: { fontSize: 22, fontWeight: "700", fontVariant: ["tabular-nums"] },
-	statLabel: { fontSize: 9, fontWeight: "600", letterSpacing: 1.0 },
-	card: { borderWidth: 1, borderRadius: 12, padding: 14, gap: 12 },
+	statBox: { flex: 1, borderWidth: 1, borderRadius: 10, paddingVertical: 12, alignItems: "center", gap: 2 },
+	statNum: { fontSize: 18, fontWeight: "700", fontVariant: ["tabular-nums"] },
+	statLabel: { fontSize: 9, fontWeight: "600", letterSpacing: 0.9 },
 	rowBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
 	label: { fontSize: 10, fontWeight: "600", letterSpacing: 1.1 },
 	restBtn: { borderWidth: 1, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 5 },
@@ -572,9 +688,9 @@ const styles = StyleSheet.create({
 	cell: { width: 14, height: 14, borderRadius: 3 },
 	modeChip: { borderWidth: 1, borderColor: "transparent", borderRadius: 6, paddingHorizontal: 9, paddingVertical: 4 },
 	modeText: { fontSize: 11, fontWeight: "500" },
-	clock: { fontSize: 44, fontWeight: "700", textAlign: "center", fontVariant: ["tabular-nums"] },
 	timerRow: { flexDirection: "row", gap: 8 },
 	primaryBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingVertical: 11, borderRadius: 8 },
 	resetBtn: { width: 44, borderRadius: 8, borderWidth: 1, alignItems: "center", justifyContent: "center" },
 	wheelStage: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10, paddingVertical: 6 },
+	shieldLinkPill: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 9, paddingHorizontal: 10, paddingVertical: 8 },
 });

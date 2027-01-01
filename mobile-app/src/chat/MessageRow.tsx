@@ -6,9 +6,10 @@ import { MobileToolTimeline } from "../components/AssistantElements";
 import { MarkdownText } from "../components/MarkdownText";
 import { PlanGraphBlock } from "../components/PlanGraphBlock";
 import { parseAttachmentJson } from "../lib/attachments";
+import { FocusActionCard } from "./FocusActionCard";
 import { InlineAttachmentCard } from "./InlineAttachmentCard";
 import { useTheme } from "../theme/themes";
-import type { AgentStepItem, PlanBlockData, StructuredQuestion, SyncMessage } from "../types";
+import type { AgentStepItem, FocusActionBlock, PlanBlockData, StructuredQuestion, SyncMessage } from "../types";
 import { QuestionCard } from "./QuestionCard";
 import { parseSavedAnswer } from "./question-helpers";
 
@@ -27,6 +28,7 @@ export const MessageRow = React.memo(function MessageRow({
 	onCopyText,
 	onRegenerate,
 	onFocusPlanStep,
+	onTriggerFocusAction,
 }: {
 	item: SyncMessage;
 	isLastAssistant: boolean;
@@ -42,6 +44,7 @@ export const MessageRow = React.memo(function MessageRow({
 	onCopyText: (text: string) => void;
 	onRegenerate: () => void;
 	onFocusPlanStep?: (label: string, index: number) => void;
+	onTriggerFocusAction?: (action: FocusActionBlock) => void;
 }) {
 	const { theme } = useTheme();
 	const [copied, setCopied] = useState(false);
@@ -131,6 +134,13 @@ export const MessageRow = React.memo(function MessageRow({
 				/>
 			)}
 			{sanitized.text ? <MarkdownText content={sanitized.text} /> : null}
+			{sanitized.focusAction && onTriggerFocusAction ? (
+				<FocusActionCard
+					action={sanitized.focusAction}
+					disabled={sending}
+					onTrigger={onTriggerFocusAction}
+				/>
+			) : null}
 			{parsedQ && isAnsweredOrDismissed && (
 				<QuestionCard
 					messageId={item.id}

@@ -29,6 +29,54 @@ export interface ChatAttachment {
 	uploadStatus?: "local" | "uploading" | "uploaded" | "failed";
 }
 
+export interface FocusActionBlock {
+	action: "suggest_lock" | "suggest_break" | "suggest_drill";
+	minutes?: number;
+	reason: string;
+	ctaLabel?: string;
+	topicHint?: string;
+}
+
+export interface FocusShieldConfig {
+	enabled: boolean;
+	lockDuringTimer: boolean;
+	blockShortsReels: boolean;
+	blockUnmappedBrowsers: boolean;
+	strictMode: boolean;
+	frictionMode: "hard" | "typing";
+	unlockSentence: string;
+	blockedPackages: string[];
+	blockedUrls: string[];
+	activeUntilMs: number | null;
+}
+
+export interface FocusPermissionStatus {
+	nativeAvailable: boolean;
+	accessibility: boolean;
+	overlay: boolean;
+	usageStats: boolean;
+	batteryUnrestricted: boolean;
+}
+
+export interface InstalledAppInfo {
+	packageName: string;
+	label: string;
+}
+
+export interface AppUsageStat {
+	packageName: string;
+	label: string;
+	minutesToday: number;
+}
+
+export interface InterceptEventRecord {
+	id: string;
+	packageName: string;
+	label: string;
+	reason: "app" | "shorts_reels" | "url" | "settings";
+	occurredAt: number;
+}
+
 export interface SyncMessage {
 	id: string;
 	role: "user" | "assistant";
@@ -37,6 +85,7 @@ export interface SyncMessage {
 	questionJson?: string;
 	answerJson?: string;
 	planJson?: string;
+	focusJson?: string;
 	thinking?: string;
 	agentStepsJson?: string;
 	attachmentJson?: string;
@@ -129,9 +178,10 @@ export interface SyncFlashcard {
 export interface SyncStudyEvent {
 	id: string;
 	dateKey: string;
-	kind: "focus" | "review" | "chat";
+	kind: "focus" | "review" | "chat" | "session_study" | "intercept" | "app_leave";
 	minutes: number;
 	createdAt: string;
+	metaJson?: string;
 }
 
 export interface SyncBundle {

@@ -1,4 +1,4 @@
-import type { PlanBlockData, ProviderConfig, StructuredQuestion, SyncMessage } from "../types";
+import type { FocusActionBlock, PlanBlockData, ProviderConfig, StructuredQuestion, SyncMessage } from "../types";
 import { formatMobileTeachingSkillsPrompt } from "./skills";
 
 export interface AiTurnInput {
@@ -25,6 +25,7 @@ export interface AiTurnOutput {
 	thinking?: string;
 	question?: StructuredQuestion;
 	plan?: PlanBlockData;
+	focusAction?: FocusActionBlock;
 	extractedNodes: ExtractedNodeCandidate[];
 }
 
@@ -293,11 +294,11 @@ function stripPendingTags(raw: string): string {
 	if (!raw.includes("<") && !raw.includes("```")) return raw.trim();
 	return raw
 		// Complete tags (optionally wrapped in code fences)
-		.replace(/```(?:json|xml|html)?\s*<(?:thinking|problem|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|problem|lh_plan|lh_question|lh_nodes)>\s*```/gi, "")
-		.replace(/<(?:thinking|problem|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|problem|lh_plan|lh_question|lh_nodes)>/gi, "")
+		.replace(/```(?:json|xml|html)?\s*<(?:thinking|problem|lh_plan|lh_question|lh_nodes|lh_focus)>[\s\S]*?<\/(?:thinking|problem|lh_plan|lh_question|lh_nodes|lh_focus)>\s*```/gi, "")
+		.replace(/<(?:thinking|problem|lh_plan|lh_question|lh_nodes|lh_focus)>[\s\S]*?<\/(?:thinking|problem|lh_plan|lh_question|lh_nodes|lh_focus)>/gi, "")
 		// Unclosed trailing tags while streaming
-		.replace(/```(?:json|xml|html)?\s*<(?:thinking|problem|lh_plan|lh_question|lh_nodes)>[\s\S]*$/i, "")
-		.replace(/<(?:thinking|problem|lh_plan|lh_question|lh_nodes)>[\s\S]*$/i, "")
+		.replace(/```(?:json|xml|html)?\s*<(?:thinking|problem|lh_plan|lh_question|lh_nodes|lh_focus)>[\s\S]*$/i, "")
+		.replace(/<(?:thinking|problem|lh_plan|lh_question|lh_nodes|lh_focus)>[\s\S]*$/i, "")
 		// Partial fenced JSON block looking like problem / lh_question / lh_plan while streaming
 		.replace(/```json\s*\{\s*"(?:type|title|question|steps|nodes)"[\s\S]*$/i, "")
 		.trim();
@@ -399,6 +400,20 @@ function rescuePlainTextQuestion(
 	return { text: working };
 }
 
+function normalizeFocusPayload(parsed: unknown): FocusActionBlock | undefined {
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+	const o = parsed as Record<string, unknown>;
+	const rawAction = typeof o.action === "string" ? o.action : "";
+	if (rawAction !== "suggest_lock" && rawAction !== "suggest_break" && rawAction !== "suggest_drill") {
+		return undefined;
+	}
+	const reason = typeof o.reason === "string" && o.reason.trim() ? o.reason.trim() : "Stay locked in without losing flow.";
+	const minutes = typeof o.minutes === "number" && Number.isFinite(o.minutes) ? Math.max(1, Math.min(180, Math.round(o.minutes))) : undefined;
+	const ctaLabel = typeof o.ctaLabel === "string" && o.ctaLabel.trim() ? o.ctaLabel.trim() : undefined;
+	const topicHint = typeof o.topicHint === "string" && o.topicHint.trim() ? o.topicHint.trim() : undefined;
+	return { action: rawAction, reason, ...(minutes ? { minutes } : {}), ...(ctaLabel ? { ctaLabel } : {}), ...(topicHint ? { topicHint } : {}) };
+}
+
 export function parseStructuredOutput(
 	raw: string,
 	defaultQuestionType: StructuredQuestion["type"] = "check",
@@ -408,11 +423,12 @@ export function parseStructuredOutput(
 	let thinking: string | undefined;
 	let question: StructuredQuestion | undefined;
 	let plan: PlanBlockData | undefined;
+	let focusAction: FocusActionBlock | undefined;
 	const extractedNodes: ExtractedNodeCandidate[] = [];
 
 	// 1. Strip any code-fence wrapper around XML tags first
 	working = working.replace(
-		/```(?:json|xml|html)?\s*(<(?:thinking|think|problem|lh_plan|lh_question|lh_nodes)>[\s\S]*?<\/(?:thinking|think|problem|lh_plan|lh_question|lh_nodes)>)\s*```/gi,
+		/```(?:json|xml|html)?\s*(<(?:thinking|think|problem|lh_plan|lh_question|lh_nodes|lh_focus)>[\s\S]*?<\/(?:thinking|think|problem|lh_plan|lh_question|lh_nodes|lh_focus)>)\s*```/gi,
 		"$1",
 	);
 
@@ -462,6 +478,14 @@ export function parseStructuredOutput(
 		return "";
 	});
 
+	// 5b. Extract <lh_focus> action suggestions (shield lock / break / recall drill)
+	working = working.replace(/<lh_focus>\s*([\s\S]*?)(?:\s*<\/lh_focus>|$)/gi, (_, inner: string) => {
+		const parsed = parseRelaxedJson<unknown>(inner);
+		const normalized = normalizeFocusPayload(parsed);
+		if (normalized) focusAction = normalized;
+		return "";
+	});
+
 	// 6. Fallback: rescue fenced ```json {...} ``` blocks that clearly are Prove plans/questions/nodes
 	working = working.replace(/```json\s*([\s\S]*?)\s*```/gi, (full, body: string) => {
 		const parsed = parseRelaxedJson<unknown>(body);
@@ -506,7 +530,7 @@ export function parseStructuredOutput(
 
 	// Clean any stray closing tags
 	working = working
-		.replace(/<\/?(?:thinking|think|problem|lh_plan|lh_question|lh_nodes)>/gi, "")
+		.replace(/<\/?(?:thinking|think|problem|lh_plan|lh_question|lh_nodes|lh_focus)>/gi, "")
 		.replace(/\n{3,}/g, "\n\n")
 		.trim();
 
@@ -520,10 +544,11 @@ export function parseStructuredOutput(
 	}
 
 	return {
-		text: working || (question ? "" : plan ? "" : "No response text received."),
+		text: working || (question ? "" : plan ? "" : focusAction ? "" : "No response text received."),
 		...(thinking ? { thinking } : {}),
 		question,
 		...(plan ? { plan } : {}),
+		...(focusAction ? { focusAction } : {}),
 		extractedNodes,
 	};
 }
@@ -536,9 +561,10 @@ export function sanitizeMessageForDisplay(msg: Pick<SyncMessage, "text" | "quest
 	text: string;
 	question?: StructuredQuestion;
 	plan?: PlanBlockData;
+	focusAction?: FocusActionBlock;
 } {
 	const rawText = msg.text ?? "";
-	const looksRaw = /<\/?(?:thinking|problem|lh_plan|lh_question|lh_nodes)>|```json\s*\{\s*"(?:type|title|question|steps|nodes)"|\n\s*\{\s*"(?:type|title|question|steps|nodes)"/i.test(rawText);
+	const looksRaw = /<\/?(?:thinking|problem|lh_plan|lh_question|lh_nodes|lh_focus)>|```json\s*\{\s*"(?:type|title|question|steps|nodes|action)"|\n\s*\{\s*"(?:type|title|question|steps|nodes|action)"/i.test(rawText);
 	if (!looksRaw) {
 		return { text: rawText };
 	}
@@ -547,6 +573,7 @@ export function sanitizeMessageForDisplay(msg: Pick<SyncMessage, "text" | "quest
 		text: parsed.text,
 		...(!msg.questionJson && parsed.question ? { question: parsed.question } : {}),
 		...(!msg.planJson && parsed.plan ? { plan: parsed.plan } : {}),
+		...(parsed.focusAction ? { focusAction: parsed.focusAction } : {}),
 	};
 }
 
@@ -773,6 +800,7 @@ function buildSystemPrompt(config: ProviderConfig, kind: "teach" | "practice"): 
 	if (agent.customPrompt.trim()) {
 		extras.push(`Additional learner instructions:\n${agent.customPrompt.trim()}`);
 	}
+	extras.push("FOCUS GUARD RULE: Read [Live Study & Focus Telemetry]. If the learner shows distraction leaves (appLeaveCount >= 2 or blocked intercepts), you may emit ONE short `<lh_focus>{\"action\":\"suggest_lock\",\"minutes\":25,\"reason\":\"...\"}</lh_focus>` card (never preachy) or a fast recall check. If studying >45m without a break, suggest a 5m break via `<lh_focus>{\"action\":\"suggest_break\",\"minutes\":5,\"reason\":\"...\"}</lh_focus>`.");
 	extras.push("CRITICAL FORMAT RULE: If your reply asks ANY question, quiz, prediction, check, or prompt for the learner to answer, you MUST emit <problem>{...}</problem> at the very end and NEVER write the question or A/B/C/D options in plain text.");
 	return extras.length ? `${base}\n\n${extras.join("\n")}` : base;
 }

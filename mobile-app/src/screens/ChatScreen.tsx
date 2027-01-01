@@ -53,6 +53,7 @@ import {
 	RotateCcw,
 	Search,
 	Settings2,
+	Shield,
 	Sparkles,
 	Square,
 	SquarePen,
@@ -74,10 +75,24 @@ import {
 	saveFlashcard,
 	saveMessageAnswer,
 	setChatDraft,
+	setMeta,
 	setQuestionDraft,
 	togglePinChat,
 	upsertNote,
 } from "../db/store";
+import {
+	beginTrackedSession,
+	endTrackedSession,
+	subscribeLiveSession,
+	type LiveSessionSnapshot,
+} from "../lib/session-tracker";
+import {
+	engageFocusLock,
+	isShieldCurrentlyLocked,
+	loadFocusShieldConfig,
+	releaseFocusLock,
+	syncNativeInterceptsToSqlite,
+} from "../native/focusShield";
 import {
 	estimateChatCost,
 	getActiveModelLabel,
@@ -120,8 +135,9 @@ import { MarkdownText } from "../components/MarkdownText";
 import { ChatModelDrawer } from "../components/ChatModelDrawer";
 import { PlanGraphBlock } from "../components/PlanGraphBlock";
 import { SideChatModal } from "../components/SideChatModal";
+import { FocusActionCard } from "../chat/FocusActionCard";
 import { SafeAreaView } from "react-native-safe-area-context";
-import type { AgentStepItem, PlanBlockData, ProviderConfig, QuestionOptionItem, SideThread, StructuredQuestion, SyncChat, SyncGraphNode, SyncMessage, ThinkingLevel } from "../types";
+import type { AgentStepItem, FocusActionBlock, PlanBlockData, ProviderConfig, QuestionOptionItem, SideThread, StructuredQuestion, SyncChat, SyncGraphNode, SyncMessage, ThinkingLevel } from "../types";
 
 const CONFIDENCE_STOPS = [0, 30, 50, 70, 90, 100] as const;
 const CONFIDENCE_COLORS = ["#ef4444", "#f97316", "#eab308", "#84cc16", "#22c55e", "#10b981"] as const;
@@ -877,6 +893,7 @@ const MessageRow = React.memo(function MessageRow({
 	onCopyText,
 	onRegenerate,
 	onFocusPlanStep,
+	onTriggerFocusAction,
 }: {
 	item: SyncMessage;
 	isLastAssistant: boolean;
@@ -892,6 +909,7 @@ const MessageRow = React.memo(function MessageRow({
 	onCopyText: (text: string) => void;
 	onRegenerate: () => void;
 	onFocusPlanStep?: (label: string, index: number) => void;
+	onTriggerFocusAction?: (action: FocusActionBlock) => void;
 }) {
 	const { theme } = useTheme();
 	const [showThinking, setShowThinking] = useState(false);
@@ -1048,6 +1066,13 @@ const MessageRow = React.memo(function MessageRow({
 				/>
 			)}
 			{sanitized.text ? <MarkdownText content={sanitized.text} /> : null}
+			{sanitized.focusAction && onTriggerFocusAction ? (
+				<FocusActionCard
+					action={sanitized.focusAction}
+					disabled={sending}
+					onTrigger={onTriggerFocusAction}
+				/>
+			) : null}
 			{/* Active unanswered question sits in the Question Dock replacing composer; once answered or dismissed, it moves cleanly in transcript */}
 			{parsedQ && isAnsweredOrDismissed && (
 				<QuestionCard
@@ -1170,6 +1195,20 @@ export function ChatScreen({
 	const [showScrollDown, setShowScrollDown] = useState(false);
 	const [draftResumed, setDraftResumed] = useState(false);
 	const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
+	const [liveSession, setLiveSession] = useState<LiveSessionSnapshot | null>(null);
+	const [shieldLocked, setShieldLocked] = useState(false);
+
+	useEffect(() => {
+		beginTrackedSession(chatId ?? "__draft__");
+		const unsub = subscribeLiveSession(setLiveSession);
+		void syncNativeInterceptsToSqlite();
+		void loadFocusShieldConfig().then((sc) => setShieldLocked(isShieldCurrentlyLocked(sc)));
+		return () => {
+			unsub();
+		};
+	}, [chatId]);
+
+	useEffect(() => () => endTrackedSession(), []);
 
 	const listRef = useRef<FlatList<SyncMessage> | null>(null);
 	const draftKey = chatId ?? "__draft__";
@@ -1898,6 +1937,51 @@ export function ChatScreen({
 				onFocusPlanStep={(label, stepIdx) => {
 					if (!sending) void sendTurn(`Focus on step ${stepIdx}: ${label}`);
 				}}
+				onTriggerFocusAction={(action: FocusActionBlock) => {
+					void (async () => {
+						if (action.action === "suggest_lock") {
+							const mins = action.minutes ?? 25;
+							await engageFocusLock(mins);
+							const sec = mins * 60;
+							await setMeta(
+								"focus_timer_state",
+								JSON.stringify({
+									preset: "custom",
+									durationSec: sec,
+									remainingSec: sec,
+									endAtMs: Date.now() + sec * 1000,
+									lastCompletedEndAtMs: null,
+									notifId: null,
+								}),
+							);
+							setShieldLocked(true);
+							dialog.toast(`Focus Shield & ${mins}m timer active`, "success");
+						} else if (action.action === "suggest_break") {
+							const mins = action.minutes ?? 5;
+							await releaseFocusLock();
+							const sec = mins * 60;
+							await setMeta(
+								"focus_timer_state",
+								JSON.stringify({
+									preset: "break5",
+									durationSec: sec,
+									remainingSec: sec,
+									endAtMs: Date.now() + sec * 1000,
+									lastCompletedEndAtMs: null,
+									notifId: null,
+								}),
+							);
+							setShieldLocked(false);
+							dialog.toast(`${mins}m break timer started`, "info");
+						} else if (action.action === "suggest_drill" && !sending) {
+							void sendTurn(
+								action.topicHint
+									? `Practice drill on ${action.topicHint}`
+									: "Give me a quick 3-question recall drill on what we just covered.",
+							);
+						}
+					})();
+				}}
 			/>
 		),
 		[lastAssistantId, answeredIds, activeFindMsgId, sideCountByMsg, sending, handleSubmitQuestionAnswer, handleMakeFlashcard, handleSaveAsNote, handleQuickSaveCard, handleCopyText, handleRegenerate, sendTurn],
@@ -1972,6 +2056,28 @@ export function ChatScreen({
 					<ChevronDown color={theme.textMuted} size={15} />
 				</Pressable>
 				<View style={styles.hdrRight}>
+					{liveSession && (liveSession.elapsedSec >= 60 || shieldLocked) ? (
+						<Pressable
+							onPress={() => setUsageOpen(true)}
+							style={{
+								flexDirection: "row",
+								alignItems: "center",
+								gap: 4,
+								borderWidth: 1,
+								borderColor: shieldLocked ? theme.accent : theme.hairline,
+								backgroundColor: theme.surface,
+								borderRadius: 99,
+								paddingHorizontal: 8,
+								paddingVertical: 3,
+							}}
+							hitSlop={6}
+						>
+							{shieldLocked ? <Shield color={theme.accent} size={11} /> : null}
+							<Text style={{ color: shieldLocked ? theme.accent : theme.textMuted, fontSize: 10.5, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
+								{`${Math.floor(liveSession.elapsedSec / 60)}m`}
+							</Text>
+						</Pressable>
+					) : null}
 					<Pressable onPress={onNewChat} style={styles.hdrIcon} hitSlop={8} accessibilityLabel="New chat">
 						<SquarePen color={theme.text} size={19} />
 					</Pressable>
@@ -2475,6 +2581,14 @@ export function ChatScreen({
 										<Text style={{ color: theme.textMuted, fontSize: 13 }}>Model · Thinking</Text>
 										<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>{`${modelLabel} · ${thinkingShort}`}</Text>
 									</View>
+									{liveSession ? (
+										<View style={styles.usageRow}>
+											<Text style={{ color: theme.textMuted, fontSize: 13 }}>Session focus · Leaves</Text>
+											<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>
+												{`${Math.floor(liveSession.elapsedSec / 60)}m ${liveSession.elapsedSec % 60}s · ${liveSession.appLeaveCount} leave${liveSession.appLeaveCount === 1 ? "" : "s"}`}
+											</Text>
+										</View>
+									) : null}
 								</>
 							);
 						})()}

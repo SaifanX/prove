@@ -1,4 +1,5 @@
 import {
+	getAnalyticsRawData,
 	getCalibrationStats,
 	getDb,
 	getMeta,
@@ -9,6 +10,9 @@ import {
 	listGraphNodes,
 	listSideThreads,
 } from "../db/store";
+import { computeLearningAnalytics } from "../lib/learning-analytics";
+import { getLiveSessionSnapshot } from "../lib/session-tracker";
+import { isShieldCurrentlyLocked, loadFocusShieldConfig } from "../native/focusShield";
 import type { ProviderConfig } from "../types";
 import { resolveMobileSlashDirective } from "./skills";
 
@@ -265,6 +269,43 @@ async function buildSideChatContext(chatId?: string): Promise<{ text: string; co
 	}
 }
 
+async function buildLiveStudyGuardContext(): Promise<string> {
+	try {
+		const [rawAnalytics, shieldCfg, timerRaw] = await Promise.all([
+			getAnalyticsRawData(),
+			loadFocusShieldConfig(),
+			getMeta("focus_timer_state"),
+		]);
+		const analytics = computeLearningAnalytics(rawAnalytics);
+		const snap = getLiveSessionSnapshot();
+		const sessionMins = Math.floor(snap.elapsedSec / 60);
+		const shieldLocked = isShieldCurrentlyLocked(shieldCfg);
+		let timerNote = "Focus timer: idle";
+		if (timerRaw) {
+			try {
+				const t = JSON.parse(timerRaw) as { endAtMs?: number | null; preset?: string };
+				if (typeof t.endAtMs === "number" && t.endAtMs > Date.now()) {
+					const leftMin = Math.max(1, Math.ceil((t.endAtMs - Date.now()) / 60_000));
+					timerNote = `Focus timer: active (${t.preset ?? "focus"}, ${leftMin}m remaining)`;
+				}
+			} catch { /* ignore */ }
+		}
+
+		const lines = [
+			`Today's total study time: ${analytics.todayMinutes}m · Last 7d: ${analytics.weekMinutes}m${analytics.bestWindowLabel ? ` · Peak window: ${analytics.bestWindowLabel}` : ""}`,
+			`Current lesson session: ${sessionMins}m ${snap.elapsedSec % 60}s active · App leaves this session: ${snap.appLeaveCount}${snap.awaySecTotal > 0 ? ` (${snap.awaySecTotal}s away)` : ""}`,
+			`${timerNote} · Focus Shield: ${shieldLocked ? "ARMED (distractions locked)" : "OFF"} · Blocked intercepts today: ${analytics.focusResilience.interceptsToday}`,
+			`Calibration verdict: ${analytics.calibration.verdict}${analytics.calibration.overconfidentMisses > 0 ? ` (${analytics.calibration.overconfidentMisses} high-confidence misses)` : ""}`,
+		];
+		if (snap.interceptsThisSession > 0 && snap.lastInterceptApp) {
+			lines.push(`Recent distraction blocked mid-session: ${snap.lastInterceptApp} (${snap.interceptsThisSession}x)`);
+		}
+		return `[Live Study & Focus Telemetry]\n${lines.join("\n")}`;
+	} catch {
+		return "";
+	}
+}
+
 /**
  * Run enabled mobile agent tools (Graph Query, Session Search, Side-Chat Context, Web Search)
  * and return grounded context + usage counts to inject into the tutor turn.
@@ -291,6 +332,9 @@ export async function buildToolContext(
 
 	const tasks: Promise<void>[] = [
 		buildStudyProfileContext().then((r) => {
+			if (r) parts.push(r);
+		}),
+		buildLiveStudyGuardContext().then((r) => {
 			if (r) parts.push(r);
 		}),
 		buildSideChatContext(activeChatId).then((r) => {

@@ -1020,7 +1020,13 @@ function MobileAppShell() {
 				)}
 				{mountedTabs.study && (
 					<View style={[styles.tabLayer, route === "study" ? styles.tabVisible : styles.tabHidden]}>
-						<StudyScreen />
+						<StudyScreen
+							onStudyChange={() => void refreshAll()}
+							onStartWeakPractice={(promptText) => {
+								void openNewSession("practice", promptText);
+							}}
+							onOpenCards={() => goTab("cards")}
+						/>
 					</View>
 				)}
 				{route === "settings" && (
