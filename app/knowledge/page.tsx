@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { BookOpen, FilePlus2, Network, Plus, Search, Sparkles, Trash2 } from "lucide-react";
+import { BookOpen, Check, Columns2, Eye, FilePlus2, Layers, Network, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@openai/apps-sdk-ui/components/Button";
 import { Input } from "@openai/apps-sdk-ui/components/Input";
 import { Textarea } from "@openai/apps-sdk-ui/components/Textarea";
@@ -10,6 +10,9 @@ import { Badge } from "@openai/apps-sdk-ui/components/Badge";
 import { EmptyMessage } from "@openai/apps-sdk-ui/components/EmptyMessage";
 import { SegmentedControl } from "@openai/apps-sdk-ui/components/SegmentedControl";
 import { GraphView } from "@/components/graph-view";
+import { HostMarkdown } from "@/components/host-markdown";
+import { SidebarToggle } from "@/components/sidebar";
+import { cn } from "@/lib/utils";
 import type { SyncNote, SyncTopic } from "@/src/core";
 
 interface KnowledgeNode {
@@ -29,6 +32,7 @@ interface KnowledgePayload {
 export default function KnowledgePage() {
 	const router = useRouter();
 	const [tab, setTab] = useState<"notes" | "graph">("notes");
+	const [editorMode, setEditorMode] = useState<"edit" | "split" | "preview">("split");
 	const [data, setData] = useState<KnowledgePayload>({ topics: [], notes: [], nodes: [], chats: [] });
 	const [loading, setLoading] = useState(true);
 	const [query, setQuery] = useState("");
@@ -39,8 +43,14 @@ export default function KnowledgePage() {
 	const [noteContent, setNoteContent] = useState("");
 	const [noteTopicId, setNoteTopicId] = useState<string>("");
 	const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
+	const [cardToast, setCardToast] = useState<string | null>(null);
 	const [selectedNode, setSelectedNode] = useState<KnowledgeNode | null>(null);
 	const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	const showToast = useCallback((msg: string) => {
+		setCardToast(msg);
+		setTimeout(() => setCardToast((cur) => (cur === msg ? null : cur)), 2400);
+	}, []);
 
 	const load = useCallback(async () => {
 		try {
@@ -100,6 +110,7 @@ export default function KnowledgePage() {
 		if (json.note) {
 			await load();
 			openNote(json.note);
+			setEditorMode("edit");
 		}
 	};
 
@@ -129,6 +140,18 @@ export default function KnowledgePage() {
 		}, 450);
 	};
 
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent) => {
+			if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s" && activeNoteId) {
+				e.preventDefault();
+				if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
+				void saveActiveNote(activeNoteId, noteTitle, noteContent, noteTopicId);
+			}
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [activeNoteId, noteTitle, noteContent, noteTopicId, saveActiveNote]);
+
 	const deleteNoteById = async (id: string) => {
 		await fetch(`/api/knowledge?kind=note&id=${encodeURIComponent(id)}`, { method: "DELETE" });
 		if (activeNoteId === id) {
@@ -137,6 +160,23 @@ export default function KnowledgePage() {
 			setNoteContent("");
 		}
 		await load();
+	};
+
+	const makeFlashcard = async (deck: string, front: string, back: string, source?: { sourceNoteId?: string; sourceNodeId?: string }) => {
+		const res = await fetch("/api/flashcards", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				card: {
+					deck: deck.trim() || "General",
+					front: front.trim() || "Untitled Concept",
+					back: back.trim().slice(0, 1200) || "Add an explanation in Review.",
+					...(source?.sourceNoteId ? { sourceNoteId: source.sourceNoteId } : {}),
+					...(source?.sourceNodeId ? { sourceNodeId: source.sourceNodeId } : {}),
+				},
+			}),
+		});
+		if (res.ok) showToast("Flashcard saved to Review");
 	};
 
 	const filteredNotes = useMemo(() => {
@@ -153,265 +193,406 @@ export default function KnowledgePage() {
 		return data.nodes.filter((n) => !q || n.name.toLowerCase().includes(q) || n.statement.toLowerCase().includes(q));
 	}, [data.nodes, query]);
 
+	const wordCount = useMemo(() => {
+		const t = noteContent.trim();
+		return t ? t.split(/\s+/).length : 0;
+	}, [noteContent]);
+
 	return (
-		<div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-6 py-7">
-			<div className="flex flex-wrap items-center justify-between gap-3">
-				<div>
-					<h1 className="text-xl font-semibold tracking-tight text-foreground">Knowledge Workspace</h1>
-					<p className="text-xs text-muted-foreground">
-						Notes, topics, and connected concepts in one unified system.
-					</p>
+		<div className="flex h-dvh flex-col overflow-hidden bg-background">
+			<header className="lh-drag flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-4 py-2.5 sm:px-6">
+				<div className="flex min-w-0 items-center gap-3">
+					<SidebarToggle />
+					<div className="min-w-0">
+						<h1 className="truncate text-base font-semibold tracking-tight text-foreground">Knowledge</h1>
+						<p className="truncate text-[11px] text-muted-foreground">
+							Notes, topics, and concept graph · Markdown &amp; LaTeX ready
+						</p>
+					</div>
 				</div>
-				<div className="flex items-center gap-2">
+				<div className="lh-no-drag flex shrink-0 items-center gap-2">
+					{cardToast ? (
+						<span className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-foreground">
+							<Check className="size-3" />
+							{cardToast}
+						</span>
+					) : null}
 					<SegmentedControl aria-label="Knowledge view" value={tab} onChange={(v) => setTab(v as "notes" | "graph")} size="sm">
-						<SegmentedControl.Option value="notes">Notes &amp; Topics</SegmentedControl.Option>
-						<SegmentedControl.Option value="graph">Knowledge Graph ({data.nodes.length})</SegmentedControl.Option>
+						<SegmentedControl.Option value="notes">Notes ({data.notes.length})</SegmentedControl.Option>
+						<SegmentedControl.Option value="graph">Graph ({data.nodes.length})</SegmentedControl.Option>
 					</SegmentedControl>
 					<Button color="primary" size="sm" onClick={() => void createNote()}>
 						<FilePlus2 className="size-3.5" />
 						New Note
 					</Button>
 				</div>
-			</div>
+			</header>
 
-			{/* Search & Topics Filter Bar */}
-			<div className="flex flex-wrap items-center gap-2">
-				<div className="w-full sm:w-72">
-					<Input
-						value={query}
-						onChange={(e) => setQuery(e.target.value)}
-						placeholder="Search notes or graph nodes…"
-						aria-label="Search knowledge"
-					/>
-				</div>
-				<div className="flex flex-wrap items-center gap-1.5 flex-1">
-					<button
-						type="button"
-						onClick={() => setSelectedTopicId("all")}
-						className={`rounded-md border px-2.5 py-1 text-xs ${
-							selectedTopicId === "all" ? "border-foreground bg-accent text-foreground" : "border-border text-muted-foreground"
-						}`}
-					>
-						All Topics
-					</button>
-					{data.topics.map((t) => (
-						<button
-							key={t.id}
-							type="button"
-							onClick={() => setSelectedTopicId(t.id)}
-							className={`rounded-md border px-2.5 py-1 text-xs ${
-								selectedTopicId === t.id ? "border-foreground bg-accent text-foreground" : "border-border text-muted-foreground"
-							}`}
-						>
-							{t.name}
-						</button>
-					))}
-				</div>
-				<div className="flex items-center gap-1.5">
-					<Input
-						value={newTopicName}
-						onChange={(e) => setNewTopicName(e.target.value)}
-						placeholder="New topic…"
-						className="w-36"
-						size="sm"
-					/>
-					<Button size="sm" variant="outline" color="secondary" onClick={() => void createTopic()}>
-						<Plus className="size-3.5" />
-						Topic
-					</Button>
-				</div>
-			</div>
-
-			{tab === "notes" ? (
-				<div className="grid gap-4 lg:grid-cols-12 min-h-[520px]">
-					{/* Notes list */}
-					<div className="lg:col-span-4 rounded-xl border border-border bg-card p-3 space-y-2 overflow-y-auto max-h-[640px]">
-						<div className="px-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-							Notes ({filteredNotes.length})
+			<div className="flex-1 overflow-y-auto">
+				<div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-5 sm:px-6">
+					{/* Search & Topics Filter Bar */}
+					<div className="flex flex-wrap items-center gap-2">
+						<div className="w-full sm:w-64">
+							<Input
+								value={query}
+								onChange={(e) => setQuery(e.target.value)}
+								placeholder="Search notes or concepts…"
+								aria-label="Search knowledge"
+								size="sm"
+							/>
 						</div>
-						{loading ? (
-							<div className="h-24 animate-pulse rounded-lg bg-muted/40" />
-						) : filteredNotes.length === 0 ? (
-							<EmptyMessage>
-								<EmptyMessage.Title>Your knowledge starts here.</EmptyMessage.Title>
-								<EmptyMessage.Description>Create your first note or save an explanation from Learn.</EmptyMessage.Description>
-								<EmptyMessage.ActionRow>
-									<Button size="sm" color="primary" onClick={() => void createNote()}>
-										Create your first note
-									</Button>
-								</EmptyMessage.ActionRow>
-							</EmptyMessage>
-						) : (
-							filteredNotes.map((n) => (
-								<div
-									key={n.id}
-									onClick={() => openNote(n)}
-									className={`cursor-pointer rounded-lg border p-3 transition-colors ${
-										activeNoteId === n.id
-											? "border-foreground bg-accent"
-											: "border-border/60 bg-background hover:bg-accent/50"
-									}`}
-								>
-									<div className="flex items-center justify-between gap-2">
-										<span className="text-xs font-semibold text-foreground truncate">{n.title}</span>
-										<button
-											type="button"
-											onClick={(e) => {
-												e.stopPropagation();
-												void deleteNoteById(n.id);
-											}}
-											aria-label={`Delete ${n.title}`}
-											className="text-muted-foreground hover:text-destructive"
-										>
-											<Trash2 className="size-3.5" />
-										</button>
-									</div>
-									<p className="mt-1 text-[11px] text-muted-foreground line-clamp-2">
-										{n.content || "Empty note"}
-									</p>
-								</div>
-							))
-						)}
-					</div>
-
-					{/* Note Editor */}
-					<div className="lg:col-span-8 rounded-xl border border-border bg-card p-5 flex flex-col gap-3">
-						{activeNoteId ? (
-							<>
-								<div className="flex flex-wrap items-center justify-between gap-2">
-									<div className="flex items-center gap-2">
-										<select
-											value={noteTopicId}
-											onChange={(e) => {
-												setNoteTopicId(e.target.value);
-												scheduleAutosave(noteTitle, noteContent, e.target.value);
-											}}
-											className="rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground"
-										>
-											<option value="">No topic</option>
-											{data.topics.map((t) => (
-												<option key={t.id} value={t.id}>
-													{t.name}
-												</option>
-											))}
-										</select>
-										<Badge color={saveStatus === "saving" ? "warning" : "success"}>
-											{saveStatus === "saving" ? "Saving…" : "Saved"}
-										</Badge>
-									</div>
-									<Button
-										size="sm"
-										variant="outline"
-										color="secondary"
-										onClick={() => router.push(`/chat/new?prompt=${encodeURIComponent(`Teach me and test my understanding of my note "${noteTitle}":\n\n${noteContent.slice(0, 1200)}`)}`)}
-									>
-										<Sparkles className="size-3.5" />
-										Learn this note
-									</Button>
-								</div>
-								<Input
-									value={noteTitle}
-									onChange={(e) => {
-										setNoteTitle(e.target.value);
-										scheduleAutosave(e.target.value, noteContent, noteTopicId);
-									}}
-									placeholder="Note title…"
-								/>
-								<Textarea
-									value={noteContent}
-									onChange={(e) => {
-										setNoteContent(e.target.value);
-										scheduleAutosave(noteTitle, e.target.value, noteTopicId);
-									}}
-									placeholder="Write structured Markdown and $LaTeX$ notes… Autosaves continuously."
-									rows={16}
-									className="flex-1 font-sans text-sm leading-relaxed"
-								/>
-							</>
-						) : (
-							<EmptyMessage>
-								<EmptyMessage.Title>Select or create a note</EmptyMessage.Title>
-								<EmptyMessage.Description>Notes support Markdown, LaTeX, topic linking, and AI study sessions.</EmptyMessage.Description>
-							</EmptyMessage>
-						)}
-					</div>
-				</div>
-			) : (
-				<div className="grid gap-4 lg:grid-cols-12">
-					<div className="lg:col-span-8 rounded-xl border border-border bg-card overflow-hidden min-h-[540px]">
-						<GraphView />
-					</div>
-					<div className="lg:col-span-4 rounded-xl border border-border bg-card p-4 space-y-3 max-h-[600px] overflow-y-auto">
-						<div className="flex items-center justify-between">
-							<span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-								Concepts ({filteredNodes.length})
-							</span>
-							<Network className="size-3.5 text-muted-foreground" />
-						</div>
-						{selectedNode ? (
-							<div className="space-y-3 rounded-lg border border-border bg-background p-3.5">
-								<div className="flex items-start justify-between gap-2">
-									<h3 className="text-sm font-semibold text-foreground">{selectedNode.name}</h3>
-									<Button size="xs" variant="ghost" color="secondary" onClick={() => setSelectedNode(null)}>
-										All
-									</Button>
-								</div>
-								<p className="text-xs text-muted-foreground leading-relaxed">{selectedNode.statement}</p>
-								<div className="flex flex-wrap gap-2 pt-1">
-									<Button
-										size="xs"
-										color="primary"
-										onClick={() => router.push(`/chat/new?prompt=${encodeURIComponent(`Teach me "${selectedNode.name}": ${selectedNode.statement}`)}`)}
-									>
-										<Sparkles className="size-3" />
-										Start learning
-									</Button>
-									<Button
-										size="xs"
-										variant="outline"
-										color="secondary"
-										onClick={async () => {
-											const res = await fetch("/api/knowledge", {
-												method: "POST",
-												headers: { "Content-Type": "application/json" },
-												body: JSON.stringify({
-													kind: "note",
-													title: selectedNode.name,
-													content: selectedNode.statement,
-													linkedNodeIds: [selectedNode.id],
-												}),
-											});
-											const json = (await res.json().catch(() => ({}))) as { note?: SyncNote };
-											if (json.note) {
-												await load();
-												setTab("notes");
-												openNote(json.note);
-											}
-										}}
-									>
-										<BookOpen className="size-3" />
-										Create note
-									</Button>
-								</div>
-							</div>
-						) : null}
-
-						<div className="space-y-1.5">
-							{filteredNodes.slice(0, 40).map((n) => (
+						<div className="flex flex-1 flex-wrap items-center gap-1.5">
+							<button
+								type="button"
+								onClick={() => setSelectedTopicId("all")}
+								className={cn(
+									"rounded-md border px-2.5 py-1 text-xs transition-[transform,colors] duration-100 active:scale-[0.98]",
+									selectedTopicId === "all"
+										? "border-foreground/60 bg-accent text-foreground"
+										: "border-border/70 text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+								)}
+							>
+								All Topics
+							</button>
+							{data.topics.map((t) => (
 								<button
-									key={n.id}
+									key={t.id}
 									type="button"
-									onClick={() => setSelectedNode(n)}
-									className="w-full rounded-lg border border-border/60 bg-background p-2.5 text-left hover:bg-accent/50 transition-colors"
+									onClick={() => setSelectedTopicId(t.id)}
+									className={cn(
+										"rounded-md border px-2.5 py-1 text-xs transition-[transform,colors] duration-100 active:scale-[0.98]",
+										selectedTopicId === t.id
+											? "border-foreground/60 bg-accent text-foreground"
+											: "border-border/70 text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+									)}
 								>
-									<div className="text-xs font-medium text-foreground truncate">{n.name}</div>
-									<div className="text-[11px] text-muted-foreground line-clamp-2">{n.statement}</div>
+									{t.name}
 								</button>
 							))}
 						</div>
+						<div className="flex items-center gap-1.5">
+							<Input
+								value={newTopicName}
+								onChange={(e) => setNewTopicName(e.target.value)}
+								onKeyDown={(e) => {
+									if (e.key === "Enter") void createTopic();
+								}}
+								placeholder="New topic…"
+								className="w-32"
+								size="sm"
+							/>
+							<Button size="sm" variant="outline" color="secondary" onClick={() => void createTopic()}>
+								<Plus className="size-3.5" />
+								Topic
+							</Button>
+						</div>
 					</div>
+
+					{tab === "notes" ? (
+						<div className="grid min-h-[540px] gap-4 lg:grid-cols-12">
+							{/* Notes list */}
+							<div className="max-h-[680px] space-y-2 overflow-y-auto rounded-xl border border-border/70 bg-card p-3 lg:col-span-4">
+								<div className="flex items-center justify-between px-1">
+									<span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+										Notes ({filteredNotes.length})
+									</span>
+								</div>
+								{loading ? (
+									<div className="h-24 animate-pulse rounded-lg bg-muted/40" />
+								) : filteredNotes.length === 0 ? (
+									<EmptyMessage>
+										<EmptyMessage.Title>No notes here yet.</EmptyMessage.Title>
+										<EmptyMessage.Description>Create a note or save a concept from the graph.</EmptyMessage.Description>
+										<EmptyMessage.ActionRow>
+											<Button size="sm" color="primary" onClick={() => void createNote()}>
+												New Note
+											</Button>
+										</EmptyMessage.ActionRow>
+									</EmptyMessage>
+								) : (
+									filteredNotes.map((n) => {
+										const topic = data.topics.find((t) => t.id === n.topicId);
+										return (
+											<div
+												key={n.id}
+												onClick={() => openNote(n)}
+												className={cn(
+													"cursor-pointer rounded-lg border p-3 transition-colors",
+													activeNoteId === n.id
+														? "border-foreground/50 bg-accent"
+														: "border-border/60 bg-background hover:bg-accent/40",
+												)}
+											>
+												<div className="flex items-center justify-between gap-2">
+													<span className="truncate text-xs font-semibold text-foreground">{n.title}</span>
+													<button
+														type="button"
+														onClick={(e) => {
+															e.stopPropagation();
+															void deleteNoteById(n.id);
+														}}
+														aria-label={`Delete ${n.title}`}
+														className="text-muted-foreground hover:text-destructive"
+													>
+														<Trash2 className="size-3.5" />
+													</button>
+												</div>
+												<p className="mt-1 line-clamp-2 text-[11px] text-muted-foreground">
+													{n.content || "Empty note"}
+												</p>
+												{topic ? (
+													<div className="mt-2">
+														<span className="rounded border border-border/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+															{topic.name}
+														</span>
+													</div>
+												) : null}
+											</div>
+										);
+									})
+								)}
+							</div>
+
+							{/* Note Editor with Edit | Split | Preview */}
+							<div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-card p-5 lg:col-span-8">
+								{activeNoteId ? (
+									<>
+										<div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
+											<div className="flex flex-wrap items-center gap-1.5">
+												<Badge color={saveStatus === "saving" ? "warning" : "success"}>
+													{saveStatus === "saving" ? "Saving…" : "Saved"}
+												</Badge>
+												<span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+													{wordCount} words · {noteContent.length} chars
+												</span>
+											</div>
+											<div className="flex flex-wrap items-center gap-1.5">
+												<div className="inline-flex rounded-md border border-border/70 bg-background p-0.5">
+													{([
+														["edit", Pencil, "Edit"],
+														["split", Columns2, "Split"],
+														["preview", Eye, "Preview"],
+													] as const).map(([m, Icon, label]) => (
+														<button
+															key={m}
+															type="button"
+															onClick={() => setEditorMode(m)}
+															className={cn(
+																"inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] transition-colors",
+																editorMode === m ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+															)}
+														>
+															<Icon className="size-3" />
+															{label}
+														</button>
+													))}
+												</div>
+												<Button
+													size="xs"
+													variant="outline"
+													color="secondary"
+													onClick={() => {
+														const topic = data.topics.find((t) => t.id === noteTopicId);
+														void makeFlashcard(topic?.name || "Notes", noteTitle, noteContent, { sourceNoteId: activeNoteId });
+													}}
+												>
+													<Layers className="size-3" />
+													Card
+												</Button>
+												<Button
+													size="xs"
+													variant="outline"
+													color="secondary"
+													onClick={() =>
+														router.push(
+															`/chat/new?prompt=${encodeURIComponent(
+																`Teach me and test my understanding of my note "${noteTitle}":\n\n${noteContent.slice(0, 1200)}`,
+															)}`,
+														)
+													}
+												>
+													<Sparkles className="size-3" />
+													Learn
+												</Button>
+											</div>
+										</div>
+
+										<Input
+											value={noteTitle}
+											onChange={(e) => {
+												setNoteTitle(e.target.value);
+												scheduleAutosave(e.target.value, noteContent, noteTopicId);
+											}}
+											placeholder="Note title…"
+										/>
+
+										{data.topics.length > 0 ? (
+											<div className="flex flex-wrap items-center gap-1.5">
+												<span className="font-mono text-[10px] uppercase text-muted-foreground">Topic:</span>
+												<button
+													type="button"
+													onClick={() => {
+														setNoteTopicId("");
+														scheduleAutosave(noteTitle, noteContent, "");
+													}}
+													className={cn(
+														"rounded border px-2 py-0.5 text-[11px]",
+														!noteTopicId ? "border-foreground/60 bg-accent text-foreground" : "border-border/70 text-muted-foreground",
+													)}
+												>
+													None
+												</button>
+												{data.topics.map((t) => (
+													<button
+														key={t.id}
+														type="button"
+														onClick={() => {
+															setNoteTopicId(t.id);
+															scheduleAutosave(noteTitle, noteContent, t.id);
+														}}
+														className={cn(
+															"rounded border px-2 py-0.5 text-[11px]",
+															noteTopicId === t.id ? "border-foreground/60 bg-accent text-foreground" : "border-border/70 text-muted-foreground",
+														)}
+													>
+														{t.name}
+													</button>
+												))}
+											</div>
+										) : null}
+
+										<div className={cn("grid flex-1 gap-3", editorMode === "split" ? "md:grid-cols-2" : "grid-cols-1")}>
+											{editorMode !== "preview" ? (
+												<Textarea
+													value={noteContent}
+													onChange={(e) => {
+														setNoteContent(e.target.value);
+														scheduleAutosave(noteTitle, e.target.value, noteTopicId);
+													}}
+													placeholder="Write Markdown and $LaTeX$ notes… (Ctrl/Cmd+S to save now)"
+													rows={16}
+													className="min-h-[340px] font-mono text-xs leading-relaxed"
+												/>
+											) : null}
+											{editorMode !== "edit" ? (
+												<div className="min-h-[340px] overflow-y-auto rounded-lg border border-border/60 bg-background p-4 text-sm leading-relaxed">
+													{noteContent.trim() ? (
+														<HostMarkdown text={noteContent} />
+													) : (
+														<p className="text-xs text-muted-foreground">Preview appears here as you type Markdown or $LaTeX$.</p>
+													)}
+												</div>
+											) : null}
+										</div>
+									</>
+								) : (
+									<EmptyMessage>
+										<EmptyMessage.Title>Select or create a note</EmptyMessage.Title>
+										<EmptyMessage.Description>
+											Notes support live Markdown, LaTeX math, topic tagging, and 1-click flashcard creation.
+										</EmptyMessage.Description>
+									</EmptyMessage>
+								)}
+							</div>
+						</div>
+					) : (
+						<div className="grid gap-4 lg:grid-cols-12">
+							<div className="min-h-[540px] overflow-hidden rounded-xl border border-border/70 bg-card lg:col-span-8">
+								<GraphView />
+							</div>
+							<div className="max-h-[600px] space-y-3 overflow-y-auto rounded-xl border border-border/70 bg-card p-4 lg:col-span-4">
+								<div className="flex items-center justify-between">
+									<span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+										Concepts ({filteredNodes.length})
+									</span>
+									<Network className="size-3.5 text-muted-foreground" />
+								</div>
+								{selectedNode ? (
+									<div className="space-y-3 rounded-lg border border-border/70 bg-background p-3.5">
+										<div className="flex items-start justify-between gap-2">
+											<h3 className="text-sm font-semibold text-foreground">{selectedNode.name}</h3>
+											<Button size="xs" variant="ghost" color="secondary" onClick={() => setSelectedNode(null)}>
+												All
+											</Button>
+										</div>
+										<div className="text-xs leading-relaxed text-muted-foreground">
+											<HostMarkdown text={selectedNode.statement} />
+										</div>
+										<div className="flex flex-wrap gap-2 pt-1">
+											<Button
+												size="xs"
+												color="primary"
+												onClick={() =>
+													router.push(`/chat/new?prompt=${encodeURIComponent(`Teach me "${selectedNode.name}": ${selectedNode.statement}`)}`)
+												}
+											>
+												<Sparkles className="size-3" />
+												Learn
+											</Button>
+											<Button
+												size="xs"
+												variant="outline"
+												color="secondary"
+												onClick={() =>
+													void makeFlashcard("Graph", selectedNode.name, selectedNode.statement, { sourceNodeId: selectedNode.id })
+												}
+											>
+												<Layers className="size-3" />
+												Card
+											</Button>
+											<Button
+												size="xs"
+												variant="outline"
+												color="secondary"
+												onClick={async () => {
+													const res = await fetch("/api/knowledge", {
+														method: "POST",
+														headers: { "Content-Type": "application/json" },
+														body: JSON.stringify({
+															kind: "note",
+															title: selectedNode.name,
+															content: selectedNode.statement,
+															linkedNodeIds: [selectedNode.id],
+														}),
+													});
+													const json = (await res.json().catch(() => ({}))) as { note?: SyncNote };
+													if (json.note) {
+														await load();
+														setTab("notes");
+														openNote(json.note);
+													}
+												}}
+											>
+												<BookOpen className="size-3" />
+												Note
+											</Button>
+										</div>
+									</div>
+								) : null}
+
+								<div className="space-y-1.5">
+									{filteredNodes.slice(0, 60).map((n) => (
+										<button
+											key={n.id}
+											type="button"
+											onClick={() => setSelectedNode(n)}
+											className={cn(
+												"w-full rounded-lg border p-2.5 text-left transition-colors",
+												selectedNode?.id === n.id
+													? "border-foreground/50 bg-accent"
+													: "border-border/60 bg-background hover:bg-accent/50",
+											)}
+										>
+											<div className="truncate text-xs font-medium text-foreground">{n.name}</div>
+											<div className="line-clamp-2 text-[11px] text-muted-foreground">{n.statement}</div>
+										</button>
+									))}
+								</div>
+							</div>
+						</div>
+					)}
 				</div>
-			)}
+			</div>
 		</div>
 	);
 }

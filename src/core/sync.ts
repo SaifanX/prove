@@ -5,8 +5,11 @@
 
 export interface SyncStudyEvent {
 	id: string;
-	kind: "focus" | "review" | "chat";
+	kind: "focus" | "review" | "chat" | "session_study" | "intercept" | "app_leave";
 	createdAt: string;
+	dateKey?: string;
+	minutes?: number;
+	metaJson?: string;
 }
 
 export interface SyncMessage {

@@ -12,6 +12,7 @@ import {
 	type SyncGraphNode,
 	type SyncMergeResult,
 	type SyncMessage,
+	type SyncStudyEvent,
 } from "../core/sync.ts";
 import type { ChatRecord, GraphChain, GraphNode } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
@@ -588,10 +589,10 @@ function writeSyncedFlashcards(cards: SyncFlashcard[]): void {
 	writeFileAtomicSync(MOBILE_FLASHCARDS_FILE(), JSON.stringify(cards, null, 2) + "\n");
 }
 
-function readSyncedStudyState(): { studyEvents: { id: string; kind: "focus" | "review" | "chat"; createdAt: string }[]; restDays: string[]; restDaysUpdatedAt?: string } {
+function readSyncedStudyState(): { studyEvents: SyncStudyEvent[]; restDays: string[]; restDaysUpdatedAt?: string } {
 	try {
 		const raw = JSON.parse(fs.readFileSync(MOBILE_STUDY_FILE(), "utf8")) as {
-			studyEvents?: { id: string; kind: "focus" | "review" | "chat"; createdAt: string }[];
+			studyEvents?: SyncStudyEvent[];
 			restDays?: string[];
 			restDaysUpdatedAt?: string;
 		};
@@ -605,7 +606,7 @@ function readSyncedStudyState(): { studyEvents: { id: string; kind: "focus" | "r
 	}
 }
 
-function writeSyncedStudyState(state: { studyEvents: { id: string; kind: "focus" | "review" | "chat"; createdAt: string }[]; restDays: string[]; restDaysUpdatedAt?: string }): void {
+function writeSyncedStudyState(state: { studyEvents: SyncStudyEvent[]; restDays: string[]; restDaysUpdatedAt?: string }): void {
 	fs.mkdirSync(PATHS.data, { recursive: true });
 	writeFileAtomicSync(MOBILE_STUDY_FILE(), JSON.stringify(state, null, 2) + "\n");
 }
@@ -815,17 +816,28 @@ export function mergeSyncBundle(bundle: SyncBundle): SyncMergeResult {
 		upsertIntoPluginFlashcards(all);
 	}
 
-	if ((bundle.studyEvents?.length ?? 0) > 0 || (bundle.restDays?.length ?? 0) > 0) {
+	if ((bundle.studyEvents?.length ?? 0) > 0 || bundle.restDays !== undefined) {
 		const curStudy = readSyncedStudyState();
 		const evMap = new Map(curStudy.studyEvents.map((e) => [e.id, e]));
 		for (const ev of bundle.studyEvents ?? []) {
 			if (!evMap.has(ev.id)) evMap.set(ev.id, ev);
 		}
-		const mergedRest = [...new Set([...curStudy.restDays, ...(bundle.restDays ?? [])])];
+		let nextRest = curStudy.restDays;
+		let nextRestAt = curStudy.restDaysUpdatedAt;
+		if (bundle.restDays !== undefined) {
+			const incomingAt = bundle.restDaysUpdatedAt ? Date.parse(bundle.restDaysUpdatedAt) || 0 : 0;
+			const localAt = curStudy.restDaysUpdatedAt ? Date.parse(curStudy.restDaysUpdatedAt) || 0 : 0;
+			if (incomingAt > localAt) {
+				nextRest = [...new Set(bundle.restDays)];
+				nextRestAt = bundle.restDaysUpdatedAt;
+			} else if (incomingAt === 0 && localAt === 0) {
+				nextRest = [...new Set([...curStudy.restDays, ...bundle.restDays])];
+			}
+		}
 		writeSyncedStudyState({
 			studyEvents: [...evMap.values()].slice(-1000),
-			restDays: mergedRest,
-			restDaysUpdatedAt: bundle.restDaysUpdatedAt ?? curStudy.restDaysUpdatedAt,
+			restDays: nextRest,
+			restDaysUpdatedAt: nextRestAt,
 		});
 	}
 
