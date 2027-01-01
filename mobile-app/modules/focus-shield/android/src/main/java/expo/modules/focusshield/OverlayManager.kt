@@ -19,12 +19,21 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 
 object OverlayManager {
     private var overlayView: View? = null
     private var windowManager: WindowManager? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var tickerRunnable: Runnable? = null
+
+    private fun formatRemaining(ms: Long): String {
+        val totalSec = maxOf(0L, (ms + 999L) / 1000L)
+        val mins = totalSec / 60L
+        val secs = totalSec % 60L
+        return String.format("%02d:%02d", mins, secs)
+    }
 
     fun show(
         ctx: Context,
@@ -47,19 +56,47 @@ object OverlayManager {
             view.findViewById<TextView>(R.id.shield_title).text = titleText
             view.findViewById<TextView>(R.id.shield_subtitle).text = subtitleText
 
+            val interceptBadge = view.findViewById<TextView>(R.id.shield_intercept_badge)
+            val todayCount = try {
+                ShieldStore.getTodayIntercepts(ctx).size
+            } catch (_: Throwable) {
+                0
+            }
+            interceptBadge.text = if (todayCount > 0) "Intercept #$todayCount today" else "Intercepted"
+
             val countdownView = view.findViewById<TextView>(R.id.shield_countdown)
-            val remainingMs = cfg.activeUntilMs - System.currentTimeMillis()
-            if (remainingMs > 0) {
-                val mins = maxOf(1, ((remainingMs + 59_999L) / 60_000L).toInt())
-                countdownView.text = "${mins}m remaining in Focus Lock"
+            val progressBar = view.findViewById<ProgressBar>(R.id.shield_progress)
+            val totalSpanMs = maxOf(1L, cfg.activeUntilMs - System.currentTimeMillis())
+
+            val tick = object : Runnable {
+                override fun run() {
+                    val leftMs = cfg.activeUntilMs - System.currentTimeMillis()
+                    if (leftMs <= 0L) {
+                        countdownView.text = "00:00"
+                        progressBar.progress = 0
+                        dismiss()
+                        return
+                    }
+                    countdownView.text = formatRemaining(leftMs)
+                    val pct = ((leftMs.toDouble() / totalSpanMs.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                    progressBar.progress = pct
+                    mainHandler.postDelayed(this, 1000L)
+                }
+            }
+            if (cfg.activeUntilMs > System.currentTimeMillis()) {
                 countdownView.visibility = View.VISIBLE
+                progressBar.visibility = View.VISIBLE
+                tickerRunnable = tick
+                tick.run()
             } else {
                 countdownView.visibility = View.GONE
+                progressBar.visibility = View.GONE
             }
 
             val frictionBox = view.findViewById<LinearLayout>(R.id.shield_friction_box)
             val frictionPrompt = view.findViewById<TextView>(R.id.shield_friction_prompt)
             val frictionInput = view.findViewById<EditText>(R.id.shield_friction_input)
+            val frictionCount = view.findViewById<TextView>(R.id.shield_friction_count)
             val returnBtn = view.findViewById<Button>(R.id.shield_return_btn)
 
             val showTypingGate = cfg.frictionMode == "typing" && !cfg.strictMode
@@ -67,6 +104,7 @@ object OverlayManager {
                 frictionBox.visibility = View.VISIBLE
                 val targetPhrase = cfg.unlockSentence.trim()
                 frictionPrompt.text = "Type to unlock 5m grace:\n\"$targetPhrase\""
+                frictionCount.text = "0 / ${targetPhrase.length}"
 
                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 frictionInput.setOnFocusChangeListener { _, hasFocus ->
@@ -77,11 +115,16 @@ object OverlayManager {
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                     override fun afterTextChanged(s: Editable?) {
                         val typed = s?.toString() ?: ""
-                        if (typed.isEmpty()) return
-                        if (!targetPhrase.startsWith(typed)) {
-                            s?.clear()
+                        if (typed.isEmpty()) {
+                            frictionCount.text = "0 / ${targetPhrase.length}"
                             return
                         }
+                        if (!targetPhrase.startsWith(typed)) {
+                            s?.clear()
+                            frictionCount.text = "0 / ${targetPhrase.length}"
+                            return
+                        }
+                        frictionCount.text = "${typed.length} / ${targetPhrase.length}"
                         if (typed == targetPhrase) {
                             ShieldStore.setGraceWindow(ctx, 5 * 60_000L)
                             dismiss()
@@ -112,12 +155,15 @@ object OverlayManager {
                 WindowManager.LayoutParams.TYPE_PHONE
             }
 
+            // Do NOT set FLAG_ALT_FOCUSABLE_IM or FLAG_NOT_FOCUSABLE when typing gate is active
+            // so the Android soft keyboard receives focus normally.
             val flags = if (showTypingGate) {
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
             } else {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             }
 
+            @Suppress("DEPRECATION")
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -126,6 +172,9 @@ object OverlayManager {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.CENTER
+                if (showTypingGate) {
+                    softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                }
             }
 
             try {
@@ -139,6 +188,8 @@ object OverlayManager {
 
     fun dismiss() {
         mainHandler.post {
+            tickerRunnable?.let { mainHandler.removeCallbacks(it) }
+            tickerRunnable = null
             val view = overlayView ?: return@post
             try {
                 windowManager?.removeViewImmediate(view)
