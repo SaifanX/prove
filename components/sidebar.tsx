@@ -984,50 +984,6 @@ function SessionsSidebarInner() {
 					</Hint>
 				</div>
 
-				{/* Primary 5-destination navigation (Knowledge OS IA) */}
-				<nav aria-label="Primary destinations" className="mx-3 mb-2 flex flex-col gap-0.5 border-b border-border/60 pb-2">
-					{[
-						{ href: "/", label: "Home", Icon: HomeIcon, active: pathname === "/" },
-						{ href: "/knowledge", label: "Knowledge", Icon: BookOpenIcon, active: pathname.startsWith("/knowledge") },
-						{ href: "/learn", label: "Learn", Icon: GraduationCapIcon, active: pathname.startsWith("/learn") || pathname.startsWith("/chat") },
-						{ href: "/review", label: "Review", Icon: LayersIcon, active: pathname.startsWith("/review") },
-						{ href: "/progress", label: "Progress", Icon: BarChart3Icon, active: pathname.startsWith("/progress") },
-					].map(({ href, label, Icon, active }) => (
-						<Link
-							key={href}
-							href={href}
-							onClick={() => { if (isMobile && open) toggle(); }}
-							className={cn(
-								"flex items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium transition-colors",
-								active
-									? "bg-accent text-foreground"
-									: "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-							)}
-						>
-							<Icon className="size-3.5 shrink-0" />
-							<span>{label}</span>
-						</Link>
-					))}
-				</nav>
-
-				{/* Plugin session kinds follow the primary navigation. */}
-				<PluginSidebarActions>
-					{catalog.sessionKinds.map((kind) => (
-						<button
-							key={kind.id}
-							type="button"
-							data-testid={`new-session-kind-${kind.id}`}
-							title={kind.label}
-							onClick={() => router.push(`/chat/new?kind=${encodeURIComponent(kind.id)}`)}
-							className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-						>
-							<SessionKindIcon icon={kind.icon} className="size-3" />
-							<span className="min-w-0 truncate">{kind.label}</span>
-							<span className="sr-only">create a new {kind.label} session</span>
-						</button>
-					))}
-				</PluginSidebarActions>
-
 				<div className="mx-3 mb-2 flex items-center gap-2">
 					<span className="text-xs uppercase tracking-widest text-muted-foreground/70">Sessions</span>
 					<Hint label="Search sessions" action="sessions-search" side="bottom">
@@ -1131,6 +1087,50 @@ function SessionsSidebarInner() {
 					))}
 				</div>
 				</div>
+
+				{/* Primary 5-destination navigation (Knowledge OS IA) */}
+				<nav aria-label="Primary destinations" className="mx-3 mb-2 flex flex-col gap-0.5 border-b border-border/60 pb-2">
+					{[
+						{ href: "/", label: "Home", Icon: HomeIcon, active: pathname === "/" },
+						{ href: "/knowledge", label: "Knowledge", Icon: BookOpenIcon, active: pathname.startsWith("/knowledge") },
+						{ href: "/learn", label: "Learn", Icon: GraduationCapIcon, active: pathname.startsWith("/learn") || pathname.startsWith("/chat") },
+						{ href: "/review", label: "Review", Icon: LayersIcon, active: pathname.startsWith("/review") },
+						{ href: "/progress", label: "Progress", Icon: BarChart3Icon, active: pathname.startsWith("/progress") },
+					].map(({ href, label, Icon, active }) => (
+						<Link
+							key={href}
+							href={href}
+							onClick={() => { if (isMobile && open) toggle(); }}
+							className={cn(
+								"flex items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium transition-colors",
+								active
+									? "bg-accent text-foreground"
+									: "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+							)}
+						>
+							<Icon className="size-3.5 shrink-0" />
+							<span>{label}</span>
+						</Link>
+					))}
+				</nav>
+
+				{/* Plugin session kinds follow the primary navigation. */}
+				<PluginSidebarActions>
+					{catalog.sessionKinds.map((kind) => (
+						<button
+							key={kind.id}
+							type="button"
+							data-testid={`new-session-kind-${kind.id}`}
+							title={kind.label}
+							onClick={() => router.push(`/chat/new?kind=${encodeURIComponent(kind.id)}`)}
+							className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						>
+							<SessionKindIcon icon={kind.icon} className="size-3" />
+							<span className="min-w-0 truncate">{kind.label}</span>
+							<span className="sr-only">create a new {kind.label} session</span>
+						</button>
+					))}
+				</PluginSidebarActions>
 
 				{folderFailure && (
 					<div role="alert" data-testid="sidebar-folder-error" className="mx-3 mt-2 flex items-start gap-2 text-xs text-error">
