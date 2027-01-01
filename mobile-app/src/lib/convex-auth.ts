@@ -18,6 +18,7 @@ import {
 	markSyncOpsFailed,
 	mergeRemoteBundle,
 	subscribeStoreChanges,
+	wipeLocalUserData,
 } from "../db/store";
 import type { ChatAttachment, ProviderConfig, SyncBundle, SyncHealthState } from "../types";
 
@@ -309,9 +310,25 @@ export async function convexSignOut(): Promise<void> {
 	const session = await loadConvexSession();
 	await clearConvexSession();
 	await clearLocalProviderConfig();
+	await SecureStore.deleteItemAsync(LAST_CLOUD_SYNC_KEY).catch(() => {});
+	await wipeLocalUserData().catch(() => {});
 	if (session?.refreshToken) {
 		await callConvex("mutation", "auth:signOut", { refreshToken: session.refreshToken }).catch(() => {});
 	}
+}
+
+/** Permanently delete the signed-in account and all of its cloud + local data immediately. */
+export async function convexDeleteAccount(): Promise<{ ok: true; deletedCount: number }> {
+	const token = await getValidAccessToken(false);
+	if (!token) throw new Error("Not signed in.");
+	const res = await callConvex<{ ok: boolean; deletedCount: number }>(
+		"mutation",
+		"users:deleteMyAccount",
+		{},
+		token,
+	);
+	await convexSignOut();
+	return { ok: true, deletedCount: res?.deletedCount ?? 0 };
 }
 
 export async function pushCloudProviderConfig(config: ProviderConfig, accessToken?: string): Promise<boolean> {

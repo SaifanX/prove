@@ -48,6 +48,7 @@ import {
 } from "../lib/secure-config";
 import { pingRemoteDesktop, syncWithDesktop, unpairDesktop } from "../lib/sync";
 import {
+	convexDeleteAccount,
 	convexSyncBundle,
 	getCloudSyncStatus,
 	loadLastCloudSync,
@@ -367,12 +368,29 @@ export function SettingsScreen({
 	const handleSignOut = async () => {
 		const ok = await dialog.confirm({
 			title: "Sign out?",
-			message: "Your local data stays on this device, and you can sign back in anytime to resume cloud sync.",
+			message: "Local cached data and keys on this device will be cleared so another account won't see your data.",
 			confirmLabel: "Sign Out",
 			destructive: true,
 		});
 		if (!ok) return;
 		onSignOut?.();
+	};
+
+	const handleDeleteAccount = async () => {
+		const ok = await dialog.confirm({
+			title: "Delete account permanently?",
+			message: "This immediately deletes your account and ALL synced chats, knowledge graph nodes, flashcards, notes, study history, and cloud keys. This cannot be undone.",
+			confirmLabel: "Delete Forever",
+			destructive: true,
+		});
+		if (!ok) return;
+		try {
+			await convexDeleteAccount();
+			dialog.toast("Account & all data deleted", "success");
+			onSignOut?.();
+		} catch (err) {
+			dialog.toast(err instanceof Error ? err.message : "Could not delete account", "error");
+		}
 	};
 
 	const renderBackHeader = (title: string) => (
@@ -1064,15 +1082,26 @@ export function SettingsScreen({
 					</View>
 
 					{session ? (
-						<Pressable
-							style={[styles.iosGroup, { backgroundColor: theme.surface }]}
-							onPress={() => void handleSignOut()}
-						>
-							<View style={styles.iosRow}>
-								<LogOut color={theme.error} size={18} />
-								<Text style={[styles.menuLabel, { color: theme.error }]}>Log out</Text>
-							</View>
-						</Pressable>
+						<View style={{ gap: 10 }}>
+							<Pressable
+								style={[styles.iosGroup, { backgroundColor: theme.surface }]}
+								onPress={() => void handleSignOut()}
+							>
+								<View style={styles.iosRow}>
+									<LogOut color={theme.text} size={18} />
+									<Text style={[styles.menuLabel, { color: theme.text }]}>Log out</Text>
+								</View>
+							</Pressable>
+							<Pressable
+								style={[styles.iosGroup, { backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.error }]}
+								onPress={() => void handleDeleteAccount()}
+							>
+								<View style={styles.iosRow}>
+									<LogOut color={theme.error} size={18} />
+									<Text style={[styles.menuLabel, { color: theme.error }]}>Delete Account</Text>
+								</View>
+							</Pressable>
+						</View>
 					) : (
 						<Pressable
 							style={[styles.primaryBtn, { backgroundColor: theme.primaryBg }]}

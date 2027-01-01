@@ -1,5 +1,5 @@
 import { components } from "./_generated/api";
-import { internalMutation, query } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 
@@ -36,5 +36,56 @@ export const getViewer = query({
 				flashcards: flashcards.filter((f) => !f.deleted).length,
 			},
 		};
+	},
+});
+
+/** Immediately and permanently delete the signed-in user and ALL of their data. */
+export const deleteMyAccount = mutation({
+	args: {},
+	returns: v.object({ ok: v.boolean(), deletedCount: v.number() }),
+	handler: async (ctx) => {
+		const userId = await getAuthUserId(ctx);
+		if (!userId) throw new Error("Unauthenticated");
+
+		const tablesByUser = [
+			"chats",
+			"messages",
+			"graphNodes",
+			"graphChains",
+			"flashcards",
+			"studyEvents",
+			"studyPreferences",
+			"topics",
+			"notes",
+			"onboardingState",
+			"providerConfigs",
+		] as const;
+
+		let deletedCount = 0;
+		for (const table of tablesByUser) {
+			const rows = await ctx.db
+				.query(table)
+				.withIndex("by_user", (q) => q.eq("userId", userId))
+				.collect();
+			for (const row of rows) {
+				await ctx.db.delete(row._id);
+				deletedCount += 1;
+			}
+		}
+
+		// Delete syncOps (indexed by_user_opId)
+		const syncRows = await ctx.db
+			.query("syncOps")
+			.withIndex("by_user_opId", (q) => q.eq("userId", userId))
+			.collect();
+		for (const row of syncRows) {
+			await ctx.db.delete(row._id);
+			deletedCount += 1;
+		}
+
+		await ctx.db.delete(userId);
+		deletedCount += 1;
+
+		return { ok: true, deletedCount };
 	},
 });

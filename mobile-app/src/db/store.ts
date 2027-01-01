@@ -1910,3 +1910,38 @@ export async function saveOnboardingState(patch: Partial<SyncOnboardingState>): 
 	emitStoreChange("onboarding");
 	return next;
 }
+
+/** Wipe all user-scoped local SQLite rows on sign-out or account deletion so accounts never leak data. */
+export async function wipeLocalUserData(): Promise<void> {
+	const db = await getDb();
+	await db.withTransactionAsync(async () => {
+		const tables = [
+			"messages",
+			"chats",
+			"graph_nodes",
+			"graph_chains",
+			"flashcards",
+			"study_meta",
+			"study_events",
+			"deleted_tombstones",
+			"sync_outbox",
+			"sync_baselines",
+			"sync_conflicts",
+			"topics",
+			"notes",
+			"side_threads",
+			"calibration_events",
+		];
+		for (const table of tables) {
+			await db.execAsync(`DELETE FROM ${table}`);
+		}
+	});
+	emitStoreChange("chats");
+	emitStoreChange("messages");
+	emitStoreChange("graph");
+	emitStoreChange("flashcards");
+	emitStoreChange("study");
+	emitStoreChange("sync");
+	emitStoreChange("knowledge");
+	emitStoreChange("onboarding");
+}
