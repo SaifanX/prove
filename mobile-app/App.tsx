@@ -47,7 +47,7 @@ import { ChatScreen } from "./src/screens/ChatScreen";
 import { GraphScreen } from "./src/screens/GraphScreen";
 import { HomeCommandCenterMobile } from "./src/screens/HomeCommandCenterMobile";
 import { KnowledgeScreen } from "./src/screens/KnowledgeScreen";
-import { LearnScreen } from "./src/screens/LearnScreen";
+import { LearnScreen, type LearnMode } from "./src/screens/LearnScreen";
 import { OnboardingScreen } from "./src/screens/OnboardingScreen";
 import { FlashcardsScreen } from "./src/screens/FlashcardsScreen";
 import { StudyScreen } from "./src/screens/StudyScreen";
@@ -126,24 +126,40 @@ function MobileAppShell() {
 	const TAB_ORDER: Tab[] = ["learn", "graph", "learnHub", "cards"];
 	const swipeRouteRef = useRef<Route>(route);
 	swipeRouteRef.current = route;
+	const learnModeRef = useRef<LearnMode>("teach");
+	const knowledgeSubTabRef = useRef<"notes" | "graph">("notes");
+	const flashcardFlippedRef = useRef(false);
 	const swipeX = useRef(new Animated.Value(0)).current;
+	const shouldAcceptTabSwipe = (evt: { nativeEvent: { pageX: number } }, g: { dx: number; dy: number }, capturePhase: boolean): boolean => {
+		const r = swipeRouteRef.current;
+		if (drawerOpenRef.current) return false;
+		const isTab = r === "learn" || r === "graph" || r === "learnHub" || r === "cards";
+		if (!isTab) return false;
+		// Yield left-edge / Home right-swipe to edgePan for 1:1 Sessions Drawer pull
+		if ((r === "learn" || evt.nativeEvent.pageX < 72) && g.dx > 0) return false;
+		if (Math.abs(g.dx) <= 18 || Math.abs(g.dx) <= Math.abs(g.dy) * 1.35) return false;
+
+		if (r === "learnHub") {
+			// On Learn (PagerView), only capture outer-edge swipes to jump to adjacent main tabs
+			if (!capturePhase) return false;
+			if (learnModeRef.current === "teach" && g.dx > 28) return true;
+			if (learnModeRef.current === "explore" && g.dx < -28) return true;
+			return false;
+		}
+		if (capturePhase) return false; // Let child InteractiveGraph / Flashcard / horizontal chips claim first!
+		if (r === "graph" && knowledgeSubTabRef.current === "graph") return false;
+		if (r === "cards" && flashcardFlippedRef.current) return false;
+		return true;
+	};
 	const tabSwipePan = useRef(
 		PanResponder.create({
-			onMoveShouldSetPanResponderCapture: (evt, g) => {
-				const r = swipeRouteRef.current;
-				if (drawerOpenRef.current) return false;
-				// Yield to Teach/Practice/Explore PagerView (`learnHub`) & Graph (`graph`)
-				const isPrimary = r === "learn" || r === "cards";
-				if (!isPrimary) return false;
-				// On Home (`learn`) or near the left side, right-swipe belongs to edgePan (opens drawer)
-				if ((r === "learn" || evt.nativeEvent.pageX < 72) && g.dx > 0) return false;
-				return Math.abs(g.dx) > 18 && Math.abs(g.dx) > Math.abs(g.dy) * 1.35;
-			},
+			onMoveShouldSetPanResponderCapture: (evt, g) => shouldAcceptTabSwipe(evt, g, true),
+			onMoveShouldSetPanResponder: (evt, g) => shouldAcceptTabSwipe(evt, g, false),
 			onPanResponderTerminationRequest: () => false,
 			onPanResponderMove: (_, g) => {
 				const r = swipeRouteRef.current;
-				if (r !== "learn" && r !== "cards") return;
-				const idx = TAB_ORDER.indexOf(r);
+				const idx = TAB_ORDER.indexOf(r as Tab);
+				if (idx < 0) return;
 				const atLeftEdge = idx === 0 && g.dx > 0;
 				const atRightEdge = idx === TAB_ORDER.length - 1 && g.dx < 0;
 				const damped = atLeftEdge || atRightEdge ? g.dx * 0.22 : Math.max(-140, Math.min(140, g.dx * 0.55));
@@ -151,8 +167,8 @@ function MobileAppShell() {
 			},
 			onPanResponderRelease: (_, g) => {
 				const r = swipeRouteRef.current;
-				if (r === "learn" || r === "cards") {
-					const idx = TAB_ORDER.indexOf(r);
+				const idx = TAB_ORDER.indexOf(r as Tab);
+				if (idx >= 0) {
 					const goNext = (g.dx < -55 || g.vx < -0.5) && idx < TAB_ORDER.length - 1;
 					const goPrev = (g.dx > 55 || g.vx > 0.5) && idx > 0;
 					if (goNext) {
@@ -943,6 +959,9 @@ function MobileAppShell() {
 				{mountedTabs.graph && (
 					<View style={[styles.tabLayer, route === "graph" ? styles.tabVisible : styles.tabHidden]}>
 						<KnowledgeScreen
+							onSubTabChange={(st) => {
+								knowledgeSubTabRef.current = st;
+							}}
 							onStartLearnPrompt={(promptText, mode) => {
 								void openNewSession(mode === "practice" ? "practice" : "teach", promptText);
 							}}
@@ -962,6 +981,9 @@ function MobileAppShell() {
 						<LearnScreen
 							chats={chats}
 							topics={topics}
+							onModeChange={(m) => {
+								learnModeRef.current = m;
+							}}
 							onOpenChat={(id) => {
 								setActiveChatId(id);
 								setRoute("chat");
@@ -976,7 +998,11 @@ function MobileAppShell() {
 				)}
 				{mountedTabs.cards && (
 					<View style={[styles.tabLayer, route === "cards" ? styles.tabVisible : styles.tabHidden]}>
-						<FlashcardsScreen />
+						<FlashcardsScreen
+							onReviewBackVisibleChange={(flipped) => {
+								flashcardFlippedRef.current = flipped;
+							}}
+						/>
 					</View>
 				)}
 				{mountedTabs.study && (

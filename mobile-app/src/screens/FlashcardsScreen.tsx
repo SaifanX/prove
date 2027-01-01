@@ -10,12 +10,21 @@ import { useDialog } from "../components/DialogProvider";
 import { MarkdownText } from "../components/MarkdownText";
 import type { SyncFlashcard } from "../types";
 
-export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void }) {
+export function FlashcardsScreen({
+	onCardsChange,
+	onReviewBackVisibleChange,
+}: {
+	onCardsChange?: () => void;
+	onReviewBackVisibleChange?: (flipped: boolean) => void;
+}) {
 	const { theme } = useTheme();
 	const dialog = useDialog();
 	const [cards, setCards] = useState<SyncFlashcard[]>([]);
 	const [reviewing, setReviewing] = useState(false);
 	const [showBack, setShowBack] = useState(false);
+	useEffect(() => {
+		onReviewBackVisibleChange?.(reviewing && showBack);
+	}, [reviewing, showBack, onReviewBackVisibleChange]);
 	const [adding, setAdding] = useState(false);
 	const [editingCard, setEditingCard] = useState<SyncFlashcard | null>(null);
 	const [deck, setDeck] = useState("General");
@@ -99,8 +108,11 @@ export function FlashcardsScreen({ onCardsChange }: { onCardsChange?: () => void
 
 	const cardPan = useRef(
 		PanResponder.create({
+			onMoveShouldSetPanResponderCapture: (_, g) =>
+				showBackRef.current && (Math.abs(g.dx) > 14 || g.dy < -14),
 			onMoveShouldSetPanResponder: (_, g) =>
-				showBackRef.current && (Math.abs(g.dx) > 16 || g.dy < -18),
+				showBackRef.current && (Math.abs(g.dx) > 14 || g.dy < -14),
+			onPanResponderTerminationRequest: () => false,
 			onPanResponderMove: (_, g) => {
 				const dy = g.dy > 0 ? g.dy * 0.2 : g.dy;
 				drag.setValue({ x: g.dx, y: dy });

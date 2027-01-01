@@ -291,11 +291,13 @@ export function LearnScreen({
 	topics,
 	onOpenChat,
 	onStartSession,
+	onModeChange,
 }: {
 	chats: SyncChat[];
 	topics: SyncTopic[];
 	onOpenChat: (chatId: string) => void;
 	onStartSession: (mode: LearnMode, prompt: string, topic?: SyncTopic) => void;
+	onModeChange?: (mode: LearnMode) => void;
 }) {
 	const { theme } = useTheme();
 	const [selectedTopicId, setSelectedTopicId] = useState("");
@@ -315,7 +317,14 @@ export function LearnScreen({
 				<Text style={[styles.heading, { color: theme.text }]}>Learn</Text>
 			</View>
 			<NavigationIndependentTree>
-				<NavigationContainer>
+				<NavigationContainer
+					onStateChange={(state) => {
+						const routeName = state?.routes?.[state.index ?? 0]?.name;
+						if (routeName === "teach" || routeName === "practice" || routeName === "explore") {
+							onModeChange?.(routeName);
+						}
+					}}
+				>
 					<TopTab.Navigator
 						tabBar={(props) => <SegmentedPillTabBar {...props} />}
 						screenOptions={{

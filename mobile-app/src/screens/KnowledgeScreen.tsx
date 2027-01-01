@@ -28,12 +28,18 @@ import type { SyncGraphChain, SyncGraphNode, SyncNote, SyncTopic } from "../type
 
 export function KnowledgeScreen({
 	onStartLearnPrompt,
+	onSubTabChange,
 }: {
 	onStartLearnPrompt?: (prompt: string, mode?: "teach" | "practice") => void;
+	onSubTabChange?: (subTab: "notes" | "graph") => void;
 }) {
 	const { theme } = useTheme();
 	const dialog = useDialog();
 	const [subTab, setSubTab] = useState<"notes" | "graph">("notes");
+	const updateSubTab = (next: "notes" | "graph") => {
+		setSubTab(next);
+		onSubTabChange?.(next);
+	};
 	const [topics, setTopics] = useState<SyncTopic[]>([]);
 	const [notes, setNotes] = useState<SyncNote[]>([]);
 	const [nodes, setNodes] = useState<SyncGraphNode[]>([]);
@@ -150,7 +156,7 @@ export function KnowledgeScreen({
 		<View style={[styles.root, { backgroundColor: theme.background }]}>
 			<View style={styles.segmentRow}>
 				<Pressable
-					onPress={() => setSubTab("notes")}
+					onPress={() => updateSubTab("notes")}
 					style={[
 						styles.segmentBtn,
 						{
@@ -165,7 +171,7 @@ export function KnowledgeScreen({
 					</Text>
 				</Pressable>
 				<Pressable
-					onPress={() => setSubTab("graph")}
+					onPress={() => updateSubTab("graph")}
 					style={[
 						styles.segmentBtn,
 						{
