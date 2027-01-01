@@ -58,7 +58,13 @@ object OverlayManager {
 
             val interceptBadge = view.findViewById<TextView>(R.id.shield_intercept_badge)
             val todayCount = try {
-                ShieldStore.getTodayIntercepts(ctx).size
+                val cal = java.util.Calendar.getInstance().apply {
+                    set(java.util.Calendar.HOUR_OF_DAY, 0)
+                    set(java.util.Calendar.MINUTE, 0)
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }
+                org.json.JSONArray(ShieldStore.readIntercepts(ctx, cal.timeInMillis)).length()
             } catch (_: Throwable) {
                 0
             }
