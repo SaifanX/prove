@@ -68,8 +68,14 @@ export const deleteMyAccount = mutation({
 				.withIndex("by_user", (q) => q.eq("userId", userId))
 				.collect();
 			for (const row of rows) {
-				await ctx.db.delete(row._id);
-				deletedCount += 1;
+				try {
+					if (await ctx.db.get(row._id)) {
+						await ctx.db.delete(row._id);
+						deletedCount += 1;
+					}
+				} catch {
+					// Already deleted in this or a concurrent request
+				}
 			}
 		}
 
@@ -79,12 +85,24 @@ export const deleteMyAccount = mutation({
 			.withIndex("by_user_opId", (q) => q.eq("userId", userId))
 			.collect();
 		for (const row of syncRows) {
-			await ctx.db.delete(row._id);
-			deletedCount += 1;
+			try {
+				if (await ctx.db.get(row._id)) {
+					await ctx.db.delete(row._id);
+					deletedCount += 1;
+				}
+			} catch {
+				// Already deleted
+			}
 		}
 
-		await ctx.db.delete(userId);
-		deletedCount += 1;
+		try {
+			if (await ctx.db.get(userId)) {
+				await ctx.db.delete(userId);
+				deletedCount += 1;
+			}
+		} catch {
+			// Already deleted
+		}
 
 		return { ok: true, deletedCount };
 	},
