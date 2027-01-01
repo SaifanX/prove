@@ -13,6 +13,11 @@ import {
 	subscribeStoreChanges,
 } from "../db/store";
 import { computeLearningAnalytics, type LearningAnalyticsSummary } from "../lib/learning-analytics";
+import {
+	clearOngoingFocusNotification,
+	sendFocusCompleteNotification,
+	updateOngoingFocusNotification,
+} from "../lib/focus-notifications";
 import { scheduleCloudSync } from "../lib/convex-auth";
 import { haptic } from "../lib/haptics";
 import {
@@ -155,10 +160,13 @@ export function StudyScreen({
 		});
 		void releaseFocusLock();
 		if (finishedPreset === "break5") {
+			void clearOngoingFocusNotification();
 			dialog.toast("Break finished — ready to focus", "info");
 			return;
 		}
-		await logStudyEvent("focus", Math.max(1, Math.round(resetToSec / 60)));
+		const finishedMins = Math.max(1, Math.round(resetToSec / 60));
+		void sendFocusCompleteNotification(finishedMins);
+		await logStudyEvent("focus", finishedMins);
 		scheduleCloudSync();
 		await refreshActivity();
 		onStudyChange?.();
@@ -236,6 +244,7 @@ export function StudyScreen({
 			setRemainingSec(pausedLeft);
 			setEndAtMs(null);
 			await cancelNotif();
+			void clearOngoingFocusNotification();
 			await releaseFocusLock();
 			await persistTimer({ preset, durationSec, remainingSec: pausedLeft, endAtMs: null, notifId: null });
 			return;
@@ -246,6 +255,10 @@ export function StudyScreen({
 		if (lockShieldWithTimer && preset !== "break5") {
 			await engageFocusLock(Math.max(1, Math.ceil(remainingSec / 60)));
 		}
+		void updateOngoingFocusNotification(
+			Math.max(1, remainingSec) * 1000,
+			preset === "break5" ? "Break active" : "Focus Lock active",
+		);
 		let newNotifId: string | null = null;
 		try {
 			newNotifId = await Notifications.scheduleNotificationAsync({
@@ -263,6 +276,7 @@ export function StudyScreen({
 	const selectPreset = async (next: Exclude<TimerPreset, "custom">) => {
 		haptic.select();
 		await cancelNotif();
+		void clearOngoingFocusNotification();
 		await releaseFocusLock();
 		const nextSec = PRESET_SECONDS[next];
 		setEndAtMs(null);
@@ -276,6 +290,7 @@ export function StudyScreen({
 	const resetTimer = async () => {
 		haptic.select();
 		await cancelNotif();
+		void clearOngoingFocusNotification();
 		await releaseFocusLock();
 		setEndAtMs(null);
 		setRemainingSec(durationSec);

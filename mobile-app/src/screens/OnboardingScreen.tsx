@@ -18,6 +18,7 @@ import { loadProviderConfig, saveProviderConfig } from "../lib/secure-config";
 import { testProviderConnection } from "../ai/providers";
 import { saveOnboardingState, upsertTopic } from "../db/store";
 import { scheduleCloudSync } from "../lib/convex-auth";
+import { getFocusPermissionStatus, openShieldPermission } from "../native/focusShield";
 import type { ProviderConfig, SyncOnboardingState } from "../types";
 
 const GOALS = [
@@ -493,6 +494,43 @@ export function OnboardingScreen({
 								Goals: <Text style={{ color: theme.text }}>{goals.length ? goals.join(", ") : "General learning"}</Text>
 							</Text>
 						</View>
+						{(() => {
+							const sp = getFocusPermissionStatus();
+							return (
+								<View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.hairline }]}>
+									<Text style={{ color: theme.text, fontSize: 13, fontWeight: "600" }}>Focus Shield Setup (Optional)</Text>
+									<Text style={{ color: theme.textMuted, fontSize: 12 }}>
+										{sp.nativeAvailable
+											? "Enable these permissions so distracting apps are blocked during focus timers."
+											: "Available in the Prove Android APK. You can also manage these anytime in Settings → Permissions."}
+									</Text>
+									{([
+										{ key: "accessibility" as const, label: "Accessibility Service", granted: sp.accessibility },
+										{ key: "overlay" as const, label: "Draw Over Apps", granted: sp.overlay },
+										{ key: "usageStats" as const, label: "Usage Access", granted: sp.usageStats },
+										{ key: "battery" as const, label: "Unrestricted Battery", granted: sp.batteryUnrestricted },
+									]).map((row) => (
+										<View key={row.key} style={styles.cardRowBetween}>
+											<Text style={{ color: row.granted ? theme.success : theme.textMuted, fontSize: 12 }}>
+												{row.granted ? "✓ " : "○ "}
+												{row.label}
+											</Text>
+											<Pressable
+												onPress={() => openShieldPermission(row.key)}
+												style={[styles.modelChip, { borderColor: row.granted ? theme.success : theme.border }]}
+											>
+												<Text style={{ color: row.granted ? theme.success : theme.text, fontSize: 11, fontWeight: "600" }}>
+													{row.granted ? "Enabled" : "Enable"}
+												</Text>
+											</Pressable>
+										</View>
+									))}
+									<Text style={{ color: theme.textMuted, fontSize: 11 }}>
+										Android 13+: if Accessibility is restricted, open App Info → ⋮ → Allow restricted settings.
+									</Text>
+								</View>
+							);
+						})()}
 						<Pressable
 							onPress={() => void handleFinish()}
 							disabled={saving}
